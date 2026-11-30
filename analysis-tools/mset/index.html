@@ -2525,6 +2525,16 @@ Alzheimer's may be selected to serve as the genes of interest against which enri
 <li><strong>Gene Set 1-U</strong>: Genes in <strong>Gene Set 1</strong> that are also contained in the <strong>The Universe</strong></li>
 <li><strong>Gene Set 2-U</strong>: Genes in <strong>Gene Set 2</strong> that are also contained in the <strong>The Universe</strong></li>
 </ul>
+<div class="admonition note">
+<p class="admonition-title">The background in the new GeneWeaver</p>
+<p>In the new GeneWeaver (<code>/next</code>), both gene sets must be the same species, and the background is
+<strong>every gene GeneWeaver holds for that species</strong>, read from the database when the analysis runs.
+The classic site instead uses only the genes that appear in curated (Tier I–III) gene sets,
+stored as files. That means it refuses a gene set containing a gene no curated gene set has, and
+its background can fall behind the gene data. A larger background lowers the overlap expected by
+chance, so the same two gene sets can get a smaller p-value in the new GeneWeaver than on the
+classic site.</p>
+</div>
 <p>MSET then takes the following steps:</p>
 <ol>
 <li>First, the computed inputs are calculated,</li>
