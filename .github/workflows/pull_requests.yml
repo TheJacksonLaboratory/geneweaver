@@ -1,6 +1,8 @@
 name: API v3 — Test, Build & Deploy
 
 on:
+  # Run by hand to deploy main to dev: `gh workflow run pull_requests.yml --ref main`.
+  workflow_dispatch:
   pull_request:
     branches: [ main, master ]
     # Only run the API v3 pipeline for changes that affect it — not pure UI
