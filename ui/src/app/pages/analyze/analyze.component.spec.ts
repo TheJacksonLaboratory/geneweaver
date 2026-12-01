@@ -7,6 +7,9 @@ import { SessionService } from '../../services/session.service';
 import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
 import { ABBA_FIXTURE } from './visualizations/abba-fixture';
 import { FIXTURES } from './visualizations/fixtures';
+// What `GET /tools/{tool}` serves for dev's `tool_param` rows; the API's test suite fails if
+// this file is not what its catalog builds (`test_the_analyze_pages_fixture_is_what_the_api_describes`).
+import * as TOOL_FORMS from './tool-forms.fixture.json';
 
 /** A signed-in session; analyses require one. Tests of the signed-out page set it to false. */
 const sessionStub = {
@@ -19,6 +22,16 @@ const sessionStub = {
   signOutUrl: () => '/api/sessions/logout',
 };
 const sessionProvider = { provide: SessionService, useValue: sessionStub };
+
+/** `GET /tools/{tool}` -- not `/tools/runs/...` -- answered with the tool's form, else nothing. */
+function toolForm(path: string): Observable<unknown> | undefined {
+  const match = /^\/tools\/(?!runs\b)([a-z_]+)$/.exec(path);
+  if (!match) {
+    return undefined;
+  }
+  const forms = TOOL_FORMS as Record<string, unknown>;
+  return of({ object: { parameters: forms[match[1]] ?? [] } });
+}
 
 /** What `GET /tools` returns: every registered tool, runnable or not. */
 const TOOL_LIST = {
@@ -60,7 +73,7 @@ describe('AnalyzeComponent', () => {
   /** A stub standing in for the real API client, since the component now fetches on init. */
   const apiStub = {
     get: (path: string) =>
-      path === '/tools' ? toolsResponse() : of({ object: {} }),
+      path === '/tools' ? toolsResponse() : (toolForm(path) ?? of({ object: {} })),
     post: (path: string, body: unknown) => {
       posted.push({ path, body });
       return of({ object: { tool: 'stub', geneset_ids: [], gene_counts: {}, result: {} } });
@@ -180,7 +193,8 @@ describe('AnalyzeComponent tool list', () => {
   let posted: { path: string; body: unknown }[];
 
   const apiStub = {
-    get: (path: string) => (path === '/tools' ? toolsResponse() : of({ object: {} })),
+    get: (path: string) =>
+      path === '/tools' ? toolsResponse() : (toolForm(path) ?? of({ object: {} })),
     post: (path: string, body: unknown) => {
       posted.push({ path, body });
       return of({ object: { tool: 'stub', geneset_ids: [], gene_counts: {}, result: {} } });
@@ -318,6 +332,21 @@ describe('AnalyzeComponent tool options', () => {
   let component: AnalyzeComponent;
   let fixture: ComponentFixture<AnalyzeComponent>;
   let posted: { path: string; body: unknown }[];
+  /** Each `GET /tools/{tool}` the page made, in order. */
+  let formRequests: string[];
+  /** Whether `GET /tools/{tool}` fails. */
+  let failForms: boolean;
+
+  const formRequested = (path: string): Observable<unknown> | undefined => {
+    const form = toolForm(path);
+    if (form) {
+      formRequests.push(path);
+      if (failForms) {
+        return throwError(() => ({ status: 500, error: { detail: 'Database unavailable.' } }));
+      }
+    }
+    return form;
+  };
 
   const apiStub = {
     get: (path: string) =>
@@ -330,7 +359,7 @@ describe('AnalyzeComponent tool options', () => {
               ),
             },
           })
-        : of({ object: {} }),
+        : (formRequested(path) ?? of({ object: {} })),
     post: (path: string, body: unknown) => {
       posted.push({ path, body });
       return of({ object: { tool: 'stub', geneset_ids: [], gene_counts: {}, result: {} } });
@@ -339,6 +368,8 @@ describe('AnalyzeComponent tool options', () => {
 
   beforeEach(async () => {
     posted = [];
+    formRequests = [];
+    failForms = false;
     TestBed.resetTestingModule();
     await TestBed.configureTestingModule({
       imports: [AnalyzeComponent],
@@ -417,6 +448,7 @@ describe('AnalyzeComponent tool options', () => {
           p_value_threshold: 1.0,
           min_genes: 1,
           max_level: 40,
+          emphasis_genes: [],
           threshold: 'none',
         },
       },
@@ -433,13 +465,14 @@ describe('AnalyzeComponent tool options', () => {
     const pairwise = page.querySelector<HTMLInputElement>('#option-pairwise_deletion')!;
     pairwise.click();
     const threshold = page.querySelector<HTMLSelectElement>('#option-p_value_threshold')!;
-    // The choices are legacy's, labels as written.
+    // The choices are legacy's, labels as written, with its default (1.0) its list leaves out.
     expect(Array.from(threshold.options).map((option) => option.textContent?.trim())).toEqual([
       '1.0',
       '0.5',
       '0.10',
       '0.05',
       '0.01',
+      '0',
     ]);
     threshold.selectedIndex = 3;
     threshold.dispatchEvent(new Event('input'));
@@ -558,6 +591,62 @@ describe('AnalyzeComponent tool options', () => {
     expect(component.canRun).toBe(true);
   });
 
+  it("builds each tool's form from GET /tools/{tool}, once per tool", async () => {
+    await choose('dbscan');
+    await choose('combine');
+    await choose('dbscan');
+    expect(formRequests).toEqual(['/tools/upset', '/tools/dbscan', '/tools/combine']);
+    expect(component.visibleOptions.map((option) => option.label)).toEqual([
+      'Homology',
+      'Epsilon',
+      'Minimum points',
+    ]);
+  });
+
+  it('cannot run without the tool\'s form, and says why', async () => {
+    failForms = true;
+    const page = await choose('dbscan');
+    expect(component.canRun).toBe(false);
+    expect(page.querySelector('.options-error')?.textContent).toContain(
+      'The DBSCAN options could not be loaded',
+    );
+    expect(page.querySelector('.tool-options')).toBeNull();
+  });
+
+  it("GeneSet Graph's minimum degree offers Auto, and sends it as legacy's word", async () => {
+    const page = await choose('geneset_graph');
+    const degree = page.querySelector<HTMLSelectElement>('#option-min_degree')!;
+    expect(degree.options[0].textContent?.trim()).toBe('Auto');
+    expect(degree.options[degree.selectedIndex].textContent?.trim()).toBe('1');
+    degree.selectedIndex = 0;
+    degree.dispatchEvent(new Event('input'));
+    refresh(fixture);
+    expect(runAndRead().body).toMatchObject({ parameters: { min_degree: 'auto' } });
+  });
+
+  it('sends the emphasis genes typed for GeneSet Graph as a list', async () => {
+    const page = await choose('geneset_graph');
+    const genes = page.querySelector<HTMLTextAreaElement>('#option-emphasis_genes')!;
+    expect(page.querySelector(`label[for="${genes.id}"]`)?.textContent).toBe('Emphasis genes');
+    expect(genes.getAttribute('aria-describedby')).toBe('option-emphasis_genes-help');
+    component.optionValues['emphasis_genes'] = 'Drd2, th\nComt drd2';
+    expect(runAndRead().body).toMatchObject({
+      parameters: { emphasis_genes: ['Drd2', 'th', 'Comt'] },
+    });
+  });
+
+  it('keeps the emphasis genes for the next tool that takes them, and only for those', async () => {
+    await choose('geneset_graph');
+    component.optionValues['emphasis_genes'] = 'Drd2 Th';
+    await choose('dbscan');
+    expect(component.optionValues).not.toHaveProperty('emphasis_genes');
+    expect((runAndRead().body as { parameters: object }).parameters).not.toHaveProperty(
+      'emphasis_genes',
+    );
+    await choose('phenome_map');
+    expect(runAndRead().body).toMatchObject({ parameters: { emphasis_genes: ['Drd2', 'Th'] } });
+  });
+
   /** The threshold part of a request, wherever the tool's endpoint puts its options. */
   const sentThresholds = (tool: string) => {
     const body = runAndRead().body as Record<string, unknown> & { parameters?: Record<string, unknown> };
@@ -645,6 +734,10 @@ describe('AnalyzeComponent pending runs', () => {
     get: (path: string) => {
       if (path === '/tools') {
         return of({ object: { tools: TOOL_LIST } });
+      }
+      const form = toolForm(path);
+      if (form) {
+        return form;
       }
       polled.push(path);
       return of({ object: pollResponses.shift() });
@@ -1119,6 +1212,10 @@ describe('AnalyzeComponent stored runs (G3-840)', () => {
 
   const apiStub = {
     get: (path: string) => {
+      const form = toolForm(path);
+      if (form) {
+        return form;
+      }
       requests.push({ method: 'GET', path });
       if (path === '/tools') {
         return of({ object: { tools: TOOL_LIST } });

@@ -39,9 +39,12 @@ import { UpsetPlotComponent } from './visualizations/upset-plot.component';
 import { upsetModel, UpSetModel } from './visualizations/models';
 import {
   defaultOptionValues,
+  optionParameters,
   optionProblem,
   OptionValues,
+  ToolField,
   ToolOptionDefinition,
+  toOptionDefinitions,
   visibleOptions,
 } from './tool-options';
 import {
@@ -287,9 +290,23 @@ export class AnalyzeComponent implements OnInit, OnDestroy {
     return activeFilterCount(this.searchFilters);
   }
 
-  private tool = 'upset';
+  /** None until `GET /tools` answers and a runnable tool is chosen. */
+  private tool = '';
+  /** The selected tool's form, from `GET /tools/{tool}` (G3-802). */
+  optionDefinitions: ToolOptionDefinition[] = [];
   /** The selected tool's option values, keyed by API parameter name. */
-  optionValues: OptionValues = defaultOptionValues('upset');
+  optionValues: OptionValues = {};
+  /** Each tool's form once fetched; a tool's options do not change within a visit. */
+  private readonly toolForms = new Map<string, ToolOptionDefinition[]>();
+  /** The tool whose form is being fetched. */
+  private formLoadingFor?: string;
+  /** Why the selected tool's form could not be loaded. */
+  optionsError?: string;
+  /**
+   * Gene lists typed for one tool (emphasis genes), kept for the next that takes them:
+   * they describe the user's interest, not the tool.
+   */
+  private rememberedGenes: OptionValues = {};
 
   get selectedTool(): string {
     return this.tool;
@@ -299,8 +316,63 @@ export class AnalyzeComponent implements OnInit, OnDestroy {
   set selectedTool(value: string) {
     if (value !== this.tool) {
       this.tool = value;
-      this.optionValues = defaultOptionValues(value);
       this.abbaOptions = defaultAbbaOptions();
+      this.loadToolForm(value);
+    }
+  }
+
+  /** While the selected tool's form is being fetched. */
+  get optionsLoading(): boolean {
+    return this.formLoadingFor !== undefined && this.formLoadingFor === this.tool;
+  }
+
+  /**
+   * Fetch a tool's form (`GET /tools/{tool}`) and show it at its defaults. ABBA's options
+   * are its own (`abba-options.ts`): it is a gene search, not a gene set tool.
+   */
+  private loadToolForm(tool: string): void {
+    this.optionsError = undefined;
+    const known = tool === 'abba' ? [] : this.toolForms.get(tool);
+    if (known) {
+      this.showToolForm(known);
+      return;
+    }
+    this.showToolForm([]);
+    this.formLoadingFor = tool;
+    this.gwApi
+      .get<{ parameters?: ToolField[] }>(`/tools/${tool}`)
+      .pipe(renderAfter(this.changes))
+      .subscribe({
+        next: (response) => {
+          const form = toOptionDefinitions(response.object?.parameters);
+          this.toolForms.set(tool, form);
+          if (this.tool === tool) {
+            this.formLoadingFor = undefined;
+            this.showToolForm(form);
+          }
+        },
+        error: (error: HttpFailure) => {
+          if (this.tool === tool) {
+            this.formLoadingFor = undefined;
+            this.optionsError = `The ${toolLabel(tool)} options could not be loaded. ${this.describeError(error)}`;
+          }
+        },
+      });
+  }
+
+  /** Show a form at its defaults, keeping any gene list typed for an earlier tool. */
+  private showToolForm(form: ToolOptionDefinition[]): void {
+    for (const option of this.optionDefinitions) {
+      if (option.kind === 'genes') {
+        this.rememberedGenes[option.key] = this.optionValues[option.key];
+      }
+    }
+    this.optionDefinitions = form;
+    this.optionValues = defaultOptionValues(form);
+    for (const option of form) {
+      if (option.kind === 'genes' && option.key in this.rememberedGenes) {
+        this.optionValues[option.key] = this.rememberedGenes[option.key];
+      }
     }
   }
 
@@ -520,12 +592,12 @@ export class AnalyzeComponent implements OnInit, OnDestroy {
 
   /** The selected tool's options, less any its other choices hide. */
   get visibleOptions(): ToolOptionDefinition[] {
-    return visibleOptions(this.selectedTool, this.optionValues);
+    return visibleOptions(this.optionDefinitions, this.optionValues);
   }
 
   /** Why the options as entered cannot be sent, e.g. a blank or zero epsilon. */
   get optionProblem(): string | undefined {
-    return optionProblem(this.selectedTool, this.optionValues);
+    return optionProblem(this.optionDefinitions, this.optionValues);
   }
 
   /** The HTML id of an option's control; its help text is `<id>-help`. */
@@ -609,6 +681,8 @@ export class AnalyzeComponent implements OnInit, OnDestroy {
       !this.toolsLoading &&
       this.tools.length > 0 &&
       !this.selectedToolReason &&
+      !this.optionsLoading &&
+      !this.optionsError &&
       this.invalidEntries.length === 0 &&
       this.genesetIds.length >= MIN_GENESETS &&
       !this.limitViolation &&
@@ -797,20 +871,9 @@ export class AnalyzeComponent implements OnInit, OnDestroy {
     this.abbaRanAt = new Date();
   }
 
-  /**
-   * Options for the selected tool: every option shown, always sent explicitly.
-   *
-   * Sent even at their defaults, because legacy's defaults (in `tool-options.ts`) are not
-   * always the API's -- Homology is Included in legacy, for one. Hidden options are not
-   * sent: BooleanAlgebra's "at least N" means nothing outside an intersection.
-   *
-   * The definitions mirror `odestatic.tool_param` by hand. Generating the form from that
-   * table instead is roadmap A5; until then, a change there must be copied here.
-   */
+  /** Options for the selected tool, as `optionParameters` sends them, plus Triclique's groups. */
   private toolParameters(): Record<string, unknown> {
-    const parameters: Record<string, unknown> = Object.fromEntries(
-      this.visibleOptions.map((option) => [option.key, this.optionValues[option.key]]),
-    );
+    const parameters = optionParameters(this.optionDefinitions, this.optionValues);
     if (this.isTriclique) {
       parameters['group_b'] = this.tricliqueGroupB;
     }

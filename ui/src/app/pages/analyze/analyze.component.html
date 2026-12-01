@@ -255,8 +255,14 @@
       </section>
     }
 
-    <!-- The selected tool's options, with legacy's labels, choices and defaults
-    (tool-options.ts mirrors odestatic.tool_param). One block for every tool. -->
+    <!-- The selected tool's options, as GET /tools/{tool} describes them: legacy's choices
+    and defaults from odestatic.tool_param, plus v3's own. One block for every tool. -->
+    @if (optionsLoading && !selectedToolReason) {
+      <p class="options-loading text-color-secondary mb-3">Loading the options…</p>
+    }
+    @if (optionsError && !selectedToolReason) {
+      <p-message severity="error" [text]="optionsError" styleClass="options-error w-full mb-3"></p-message>
+    }
     @if (visibleOptions.length && !selectedToolReason) {
       <section
         class="tool-options mb-3"
@@ -315,13 +321,24 @@
                   <input
                     [id]="optionId(option)"
                     type="number"
-                    step="1"
-                    [min]="$any(option).min"
+                    [step]="$any(option).integer ? 1 : 'any'"
+                    [min]="$any(option).min ?? null"
                     pInputText
                     class="w-full"
                     [(ngModel)]="optionValues[option.key]"
                     [attr.aria-describedby]="option.help ? optionId(option) + '-help' : null"
                     />
+                }
+                @case ('genes') {
+                  <label [for]="optionId(option)" class="block mb-2">{{ option.label }}</label>
+                  <textarea
+                    [id]="optionId(option)"
+                    rows="2"
+                    class="p-inputtext w-full"
+                    placeholder="e.g. Drd2 Th Comt"
+                    [(ngModel)]="optionValues[option.key]"
+                    [attr.aria-describedby]="option.help ? optionId(option) + '-help' : null"
+                  ></textarea>
                 }
                 @case ('checkbox') {
                   <div class="flex align-items-center">
