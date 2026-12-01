@@ -142,7 +142,9 @@ class ToolRunRequest(BaseModel):
             "`min_points` (dbscan); `min_degree` (a number or 'auto'), `suppress_disconnected`, "
             "`emphasis_genes` (geneset_graph); `group_b`, which of the gene sets form group B, the "
             "rest being group A (triclique); `number_of_samples` (mset); `min_genes`, "
-            "`max_level`, `use_fdr`, `disable_bootstrap` (phenome_map)."
+            "`max_level`, `use_fdr`, `disable_bootstrap`, `emphasis_genes` (phenome_map). "
+            "`emphasis_genes` is a list of gene symbols, or one string of them separated by "
+            "spaces or commas, matched case-insensitively."
         ),
     )
 

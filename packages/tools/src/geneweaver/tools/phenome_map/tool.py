@@ -401,7 +401,8 @@ class PhenomeMap(AbstractTool):
         edge_list_text, num_genes, num_genesets = build_edge_list(tool_input.gene_sets)
         raw = self._run_biclique(edge_list_text)
 
-        emphasis = {str(g) for g in tool_input.emphasis_genes}
+        # Case-insensitive, as GeneSet Graph matches them: "comt" emphasises Comt and COMT.
+        emphasis = {str(g).lower() for g in tool_input.emphasis_genes}
         check_emphasis = bool(emphasis)
 
         # Build working bicliques, grouped by gene-set count (size), filtering tiny ones.
@@ -411,7 +412,7 @@ class PhenomeMap(AbstractTool):
             if len(genes) < tool_input.min_genes:
                 continue
             next_id += 1
-            emphasize = (not check_emphasis) or any(g in emphasis for g in genes)
+            emphasize = (not check_emphasis) or any(g.lower() in emphasis for g in genes)
             ranks = [tool_input.gene_ranks[g] for g in genes if g in tool_input.gene_ranks]
             by_size_map[len(genesets)].append(
                 _Biclique(
