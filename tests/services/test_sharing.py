@@ -1,5 +1,6 @@
 """Projects, groups and gene-set sharing: who may do what, and what is written (G3-796)."""
 
+import contextlib
 from datetime import date
 
 import pytest
@@ -249,7 +250,7 @@ def test_a_project_is_shared_only_with_the_owners_groups():
     cursor = FakeCursor(project_rules(member_of={OWNER: {7}}, group_names={7: "Lab", 9: "X"}))
     with pytest.raises(access.Forbidden, match="9"):
         projects.share_project(cursor, user(OWNER), PROJECT, [7, 9])
-    assert not cursor.statements("UPDATE")
+    assert not cursor.statements("UPDATE production.")
 
 
 def test_an_owner_who_left_a_group_may_keep_sharing_with_it():
@@ -393,7 +394,7 @@ def test_the_last_admin_cannot_be_demoted():
     cursor = FakeCursor(group_rules(admins=1))
     with pytest.raises(access.Conflict):
         groups.update_member(cursor, user(OWNER), GROUP, OWNER, admin=False)
-    assert not cursor.statements("UPDATE")
+    assert not cursor.statements("UPDATE production.")
 
 
 def test_an_admin_can_be_demoted_while_another_remains():
@@ -619,3 +620,88 @@ def test_an_admin_reads_any_group_without_a_role_in_it():
     group = groups.get_group(cursor, user(ADMIN), GROUP)
     assert group["role"] is None
     assert cursor.statements("JOIN production.usr u ON u.usr_id = u2g.usr_id")
+
+
+# --- concurrent changes (review on PR #48) ----------------------------------------------
+
+
+def _first_index(cursor: FakeCursor, needle: str) -> int:
+    """Where the first query containing `needle` ran."""
+    return next(i for i, (text, _) in enumerate(cursor.executed) if needle in text)
+
+
+def test_sharing_a_gene_set_locks_it_before_reading_its_groups():
+    """Two shares at once each keep the other's groups: the second waits for the first."""
+    cursor = FakeCursor(geneset_rules(gs_groups="9"))
+    geneset_sharing.share(cursor, user(OWNER), GENESET, [7])
+    [(text, _)] = cursor.statements("FROM production.geneset WHERE gs_id")[:1]
+    assert text.endswith("FOR UPDATE")
+    assert _first_index(cursor, "FOR UPDATE") < _first_index(cursor, "UPDATE production.geneset")
+
+
+def test_unsharing_a_gene_set_locks_it_too():
+    """An unshare rewrites the same column, from a locked read."""
+    cursor = FakeCursor(geneset_rules(gs_groups="7,8"))
+    geneset_sharing.unshare(cursor, user(OWNER), GENESET, 7)
+    assert cursor.statements("FROM production.geneset WHERE gs_id")[0][0].endswith("FOR UPDATE")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda c: groups.remove_member(c, user(OWNER), GROUP, OTHER),
+        lambda c: groups.remove_member(c, user(OTHER), GROUP, OTHER),
+        lambda c: groups.update_member(c, user(OWNER), GROUP, OTHER, admin=False),
+    ],
+    ids=["admin removes an admin", "an admin leaves", "admin demotes an admin"],
+)
+def test_membership_changes_lock_the_group_before_the_last_admin_check(change):
+    """Two admins leaving at once cannot both pass the check: the group row serialises them."""
+    cursor = FakeCursor(group_rules(roles={OWNER: 1, OTHER: 1}, admins=2))
+    change(cursor)
+    lock = _first_index(cursor, "FROM production.grp WHERE grp_id = %(grp)s FOR UPDATE")
+    assert lock < _first_index(cursor, "SELECT u2g_privileges FROM production.usr2grp")
+    assert lock < _first_index(cursor, "count(*) AS admins")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda c: groups.add_member(c, user(OWNER), GROUP, "new@x.org"),
+        lambda c: groups.update_group(c, user(OWNER), GROUP, name="Renamed"),
+        lambda c: groups.delete_group(c, user(OWNER), GROUP),
+        lambda c: groups.join_group(c, user(OTHER), GROUP),
+    ],
+    ids=["add member", "rename", "delete", "join"],
+)
+def test_every_group_change_starts_by_locking_the_group(change):
+    """Changes to a group are decided one after another."""
+    # OTHER is in the group already, so joining is refused -- after the lock is taken.
+    cursor = FakeCursor(
+        group_rules(roles={OWNER: 1, OTHER: 0}, private=False, emails={"new@x.org": 40})
+    )
+    with contextlib.suppress(access.Conflict):
+        change(cursor)
+    assert "FROM production.grp WHERE grp_id = %(grp)s FOR UPDATE" in cursor.executed[0][0]
+
+
+def test_reading_a_group_takes_no_lock():
+    """Only changes lock."""
+    cursor = FakeCursor(group_rules())
+    groups.get_group(cursor, user(OWNER), GROUP)
+    assert not cursor.statements("FOR UPDATE")
+
+
+def test_deleting_a_group_locks_the_projects_it_unshares():
+    """A project shared at the same moment is not overwritten from a stale read."""
+    cursor = FakeCursor(group_rules(projects_shared=[{"pj_id": 1, "pj_groups": "7"}]))
+    groups.delete_group(cursor, user(OWNER), GROUP)
+    [(text, _)] = cursor.statements("SELECT pj_id, pj_groups FROM production.project")
+    assert text.endswith("FOR UPDATE")
+
+
+def test_sharing_a_project_locks_it():
+    """Replacing a project's groups reads them locked, as deleting a group rewrites them."""
+    cursor = FakeCursor(project_rules(member_of={OWNER: {7}}, group_names={7: "Lab"}))
+    projects.share_project(cursor, user(OWNER), PROJECT, [7])
+    assert cursor.executed[0][0].endswith("FOR UPDATE")

@@ -285,7 +285,7 @@ def share_project(
     ``'0'`` too: there is no making a project public here, as legacy offered none.
     """
     uid = access.user_id(user)
-    project = access.require_project_owner(cursor, uid, project_id)
+    project = access.require_project_owner(cursor, uid, project_id, lock=True)
     current = access.parse_groups(project["pj_groups"])
     access.require_member_groups(cursor, uid, group_ids, allowed=current)
     missing = set(group_ids) - set(_group_names(cursor, set(group_ids)))

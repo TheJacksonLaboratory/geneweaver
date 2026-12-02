@@ -12,7 +12,9 @@ Legacy notifies a user added to or removed from a group, or promoted or demoted,
 in-app notification (``production.notifications``); so does this. Legacy also emails users
 who opted in to email notifications; this does not -- the API sends no email.
 
-Who may do what is ``services/access.py``. Every query is parameterised.
+Who may do what is ``services/access.py``. Every change to a group or its members locks the
+group's row first, so concurrent changes are decided one after the other: the last-admin
+check cannot be passed by two requests at once. Every query is parameterised.
 """
 
 from psycopg import Cursor
@@ -148,7 +150,7 @@ def update_group(
 ) -> dict:
     """Rename a group or change whether it is private; group admins only."""
     uid = access.user_id(user)
-    access.require_group_admin(cursor, uid, group_id)
+    access.require_group_admin(cursor, uid, group_id, lock=True)
     if name is not None or private is not None:
         cursor.execute(
             "UPDATE production.grp SET grp_name = coalesce(%(name)s, grp_name),"
@@ -166,10 +168,12 @@ def delete_group(cursor: Cursor, user: User | None, group_id: int) -> None:
     legacy; with no members left it gives no one access.
     """
     uid = access.user_id(user)
-    access.require_group_admin(cursor, uid, group_id)
+    access.require_group_admin(cursor, uid, group_id, lock=True)
     cursor.execute(
         "SELECT pj_id, pj_groups FROM production.project"
-        " WHERE %(grp)s = ANY(string_to_array(replace(pj_groups, ' ', ''), ','))",
+        " WHERE %(grp)s = ANY(string_to_array(replace(pj_groups, ' ', ''), ','))"
+        # Locked, so a project shared at the same moment is not overwritten from a stale read.
+        " FOR UPDATE",
         {"grp": str(group_id)},
     )
     for project in cursor.fetchall():
@@ -204,7 +208,7 @@ def add_member(
     :raises access.Conflict: they are in the group already.
     """
     uid = access.user_id(user)
-    group = access.require_group_admin(cursor, uid, group_id)
+    group = access.require_group_admin(cursor, uid, group_id, lock=True)
     cursor.execute(
         "SELECT usr_id FROM production.usr WHERE lower(usr_email) = %(email)s"
         " ORDER BY usr_id LIMIT 1",
@@ -244,7 +248,7 @@ def update_member(
     :raises access.Conflict: demoting the group's last admin.
     """
     uid = access.user_id(user)
-    group = access.require_group_admin(cursor, uid, group_id)
+    group = access.require_group_admin(cursor, uid, group_id, lock=True)
     role = access.group_role(cursor, member_id, group_id)
     if role is None:
         raise access.NotFound(f"User {member_id} is not in the group.")
@@ -285,12 +289,12 @@ def remove_member(cursor: Cursor, user: User | None, group_id: int, member_id: i
     """
     uid = access.user_id(user)
     if member_id == uid:
-        role = access.require_group_member(cursor, uid, group_id)
+        role = access.require_group_member(cursor, uid, group_id, lock=True)
         group = access.group(cursor, group_id)
         if role == "site_admin":
             raise access.NotFound(f"You are not in group {group_id}.")
     else:
-        group = access.require_group_admin(cursor, uid, group_id)
+        group = access.require_group_admin(cursor, uid, group_id, lock=True)
         role = access.group_role(cursor, member_id, group_id)
         if role is None:
             raise access.NotFound(f"User {member_id} is not in the group.")
@@ -319,7 +323,7 @@ def join_group(cursor: Cursor, user: User | None, group_id: int) -> dict:
     :raises access.Conflict: the caller is in it already.
     """
     uid = access.user_id(user)
-    group = access.group(cursor, group_id)
+    group = access.group(cursor, group_id, lock=True)
     if group["grp_private"] is not False:
         raise access.Forbidden("This group is private: ask one of its admins to add you.")
     if access.group_role(cursor, uid, group_id) is not None:

@@ -70,6 +70,8 @@ export class GeneSetComponent implements OnInit {
   geneset: any;
   /** Why the gene set could not be loaded; shown in place of the page. */
   loadError?: string;
+  /** The gene set the route asks for now; answers for any other are dropped. */
+  private requestedId?: string;
   geneset_values: any[] = [];
   publication: any;
   has_publication = false;
@@ -126,6 +128,7 @@ export class GeneSetComponent implements OnInit {
   ngOnInit(): void {
     this.route.params.pipe(renderAfter(this.changes)).subscribe((params) => {
       const genesetId = params['id'];
+      this.showNothingFor(genesetId);
       this.fetchGenesetDetails(genesetId);
       this.fetchPublicationDetails(genesetId);
       this.fetchOntologyDetails(genesetId);
@@ -150,10 +153,30 @@ export class GeneSetComponent implements OnInit {
     }
   }
 
-  private fetchGenesetDetails(genesetId: string) {
+  /**
+   * Forget the gene set shown before, when the route moves to another: Angular reuses this
+   * component, and the previous gene set would otherwise stay up -- and hide this one's load
+   * error, which the template shows only when there is no gene set (review on PR #48).
+   */
+  private showNothingFor(genesetId: string): void {
+    this.requestedId = genesetId;
+    this.geneset = undefined;
+    this.genesetDetails = undefined;
+    this.geneset_values = [];
     this.loadError = undefined;
+    this.publication = null;
+    this.ontologies = [];
+    this.genesInThreshold = [];
+    this.displayGenesInThreshold = '';
+    this.configMenuItems.forEach((item) => (item.disabled = true));
+  }
+
+  private fetchGenesetDetails(genesetId: string) {
     this.gwApi.get(`/genesets/${genesetId}`).pipe(renderAfter(this.changes)).subscribe({
       next: (response) => {
+        if (genesetId !== this.requestedId) {
+          return; // An earlier gene set's answer, arriving after the route moved on.
+        }
         this.genesetDetails = response.object;
         this.geneset = this.genesetDetails.geneset;
         this.geneset_values = this.genesetDetails.geneset_values;
@@ -168,6 +191,9 @@ export class GeneSetComponent implements OnInit {
         }
       },
       error: (error: HttpFailure) => {
+        if (genesetId !== this.requestedId) {
+          return;
+        }
         this.loadError = describeHttpError(error, `load gene set GS${genesetId}`);
       },
     });

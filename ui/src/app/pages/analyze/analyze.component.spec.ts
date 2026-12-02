@@ -1,6 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ApiBaseServiceFactory } from 'jax-apiutils';
-import { BehaviorSubject, Observable, of, throwError } from 'rxjs';
+import { BehaviorSubject, Observable, of, Subject, throwError } from 'rxjs';
 
 import { AnalyzeComponent, RUN_POLL_INTERVAL_MS } from './analyze.component';
 import { SessionService } from '../../services/session.service';
@@ -33,6 +33,11 @@ function toolForm(path: string): Observable<unknown> | undefined {
   }
   const forms = TOOL_FORMS as Record<string, unknown>;
   return of({ object: { parameters: forms[match[1]] ?? [] } });
+}
+
+/** The body `GET /tools/{tool}` answers with for this tool. */
+function toolFormBody(tool: string): unknown {
+  return { object: { parameters: (TOOL_FORMS as Record<string, unknown>)[tool] ?? [] } };
 }
 
 /** What `GET /tools` returns: every registered tool, runnable or not. */
@@ -338,11 +343,17 @@ describe('AnalyzeComponent tool options', () => {
   let formRequests: string[];
   /** Whether `GET /tools/{tool}` fails. */
   let failForms: boolean;
+  /** Forms whose answer the test releases itself, by path. */
+  let heldForms: Map<string, Subject<unknown>>;
 
   const formRequested = (path: string): Observable<unknown> | undefined => {
     const form = toolForm(path);
     if (form) {
       formRequests.push(path);
+      const held = heldForms.get(path);
+      if (held) {
+        return held;
+      }
       if (failForms) {
         return throwError(() => ({ status: 500, error: { detail: 'Database unavailable.' } }));
       }
@@ -372,6 +383,7 @@ describe('AnalyzeComponent tool options', () => {
     posted = [];
     formRequests = [];
     failForms = false;
+    heldForms = new Map();
     TestBed.resetTestingModule();
     await TestBed.configureTestingModule({
       imports: [AnalyzeComponent],
@@ -603,6 +615,38 @@ describe('AnalyzeComponent tool options', () => {
       'Epsilon',
       'Minimum points',
     ]);
+  });
+
+  it('can run a tool whose form arrived while another was selected (review on PR #48)', async () => {
+    // UpSet is loaded; DBSCAN is chosen, then UpSet again before DBSCAN's form arrives.
+    const dbscanForm = new Subject<unknown>();
+    heldForms.set('/tools/dbscan', dbscanForm);
+    await choose('dbscan');
+    expect(component.optionsLoading).toBe(true);
+    await choose('upset');
+    expect(component.optionsLoading).toBe(false);
+    dbscanForm.next(toolFormBody('dbscan'));
+    dbscanForm.complete();
+
+    await choose('dbscan');
+    expect(component.optionsLoading).toBe(false);
+    expect(component.visibleOptions.map((option) => option.key)).toContain('epsilon');
+    expect(formRequests.filter((path) => path === '/tools/dbscan')).toHaveLength(1);
+  });
+
+  it('does not ask twice for a form already on its way', async () => {
+    const dbscanForm = new Subject<unknown>();
+    heldForms.set('/tools/dbscan', dbscanForm);
+    await choose('dbscan');
+    await choose('upset');
+    await choose('dbscan');
+    expect(formRequests.filter((path) => path === '/tools/dbscan')).toHaveLength(1);
+    expect(component.optionsLoading).toBe(true);
+    dbscanForm.next(toolFormBody('dbscan'));
+    dbscanForm.complete();
+    refresh(fixture);
+    expect(component.optionsLoading).toBe(false);
+    expect(component.visibleOptions.map((option) => option.key)).toContain('epsilon');
   });
 
   it('cannot run without the tool\'s form, and says why', async () => {

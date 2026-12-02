@@ -317,8 +317,12 @@ export class AnalyzeComponent implements OnInit, OnDestroy {
   optionValues: OptionValues = {};
   /** Each tool's form once fetched; a tool's options do not change within a visit. */
   private readonly toolForms = new Map<string, ToolOptionDefinition[]>();
-  /** The tool whose form is being fetched. */
-  private formLoadingFor?: string;
+  /**
+   * The tools whose forms are being fetched. Per tool, and cleared when each request ends
+   * whichever tool is selected by then: a single marker cleared only for the selected tool
+   * stayed set after switching away and back, disabling Run for the rest of the visit.
+   */
+  private readonly formsLoading = new Set<string>();
   /** Why the selected tool's form could not be loaded. */
   optionsError?: string;
   /**
@@ -342,7 +346,7 @@ export class AnalyzeComponent implements OnInit, OnDestroy {
 
   /** While the selected tool's form is being fetched. */
   get optionsLoading(): boolean {
-    return this.formLoadingFor !== undefined && this.formLoadingFor === this.tool;
+    return this.formsLoading.has(this.tool);
   }
 
   /**
@@ -357,7 +361,10 @@ export class AnalyzeComponent implements OnInit, OnDestroy {
       return;
     }
     this.showToolForm([]);
-    this.formLoadingFor = tool;
+    if (this.formsLoading.has(tool)) {
+      return; // Already on its way: shown when it arrives, if this tool is still selected.
+    }
+    this.formsLoading.add(tool);
     this.gwApi
       .get<{ parameters?: ToolField[] }>(`/tools/${tool}`)
       .pipe(renderAfter(this.changes))
@@ -365,14 +372,15 @@ export class AnalyzeComponent implements OnInit, OnDestroy {
         next: (response) => {
           const form = toOptionDefinitions(response.object?.parameters);
           this.toolForms.set(tool, form);
+          this.formsLoading.delete(tool);
           if (this.tool === tool) {
-            this.formLoadingFor = undefined;
             this.showToolForm(form);
           }
         },
         error: (error: HttpFailure) => {
+          // Not cached, so selecting the tool again asks again.
+          this.formsLoading.delete(tool);
           if (this.tool === tool) {
-            this.formLoadingFor = undefined;
             this.optionsError = `The ${toolLabel(tool)} options could not be loaded. ${this.describeError(error)}`;
           }
         },

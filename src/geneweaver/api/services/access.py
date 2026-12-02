@@ -30,6 +30,12 @@ are public already, so sharing one changes nothing and the rules agree in effect
 or project is shared only with groups the user belongs to.
 
 Sharing never grants writing: the gene-set write endpoints stay owner-only, as in legacy.
+
+**Concurrent changes** are serialised on the row they change, with ``SELECT ... FOR UPDATE``
+held to the commit (``lock=True`` below): a gene set's row before rewriting ``gs_groups``, and
+a group's row before any change to its members. A second request then waits, and decides on
+what the first committed -- otherwise two shares could each overwrite the other's groups, and
+two admins leaving at once could both pass the last-admin check and leave none.
 """
 
 from collections.abc import Iterable
@@ -106,9 +112,10 @@ def _value(row: Any, key: str) -> Any:
 # --- Projects ---------------------------------------------------------------------------
 
 
-def _project(cursor: Cursor, project_id: int) -> dict:
+def _project(cursor: Cursor, project_id: int, lock: bool = False) -> dict:
     cursor.execute(
-        "SELECT pj_id, usr_id, pj_groups FROM production.project WHERE pj_id = %(pj)s",
+        "SELECT pj_id, usr_id, pj_groups FROM production.project WHERE pj_id = %(pj)s"
+        + (" FOR UPDATE" if lock else ""),
         {"pj": project_id},
     )
     row = cursor.fetchone()
@@ -150,13 +157,15 @@ def require_project_editor(cursor: Cursor, uid: int, project_id: int) -> dict:
     return project
 
 
-def require_project_owner(cursor: Cursor, uid: int, project_id: int) -> dict:
+def require_project_owner(cursor: Cursor, uid: int, project_id: int, lock: bool = False) -> dict:
     """The project, if the user owns it (sharing a project is its owner's, as in legacy).
+
+    With `lock`, locked to the commit, as for rewriting its `pj_groups`.
 
     :raises NotFound: no such project.
     :raises Forbidden: the user does not own it.
     """
-    project = _project(cursor, project_id)
+    project = _project(cursor, project_id, lock=lock)
     if project["usr_id"] != uid:
         raise Forbidden(f"Only the owner of project {project_id} can share it.")
     return project
@@ -189,13 +198,16 @@ def require_readable_genesets(cursor: Cursor, uid: int, geneset_ids: Iterable[in
 
 
 def require_geneset_sharer(cursor: Cursor, uid: int, geneset_id: int) -> dict:
-    """The gene set, if the user may change whom it is shared with: owner or GeneWeaver admin.
+    """The gene set, locked, if the user may change whom it is shared with: owner or admin.
+
+    Locked to the commit, so `gs_groups` is rewritten from the value it has when written.
 
     :raises NotFound: no such gene set.
     :raises Forbidden: the user neither owns it nor is an admin.
     """
     cursor.execute(
-        "SELECT gs_id, usr_id, cur_id, gs_groups FROM production.geneset WHERE gs_id = %(gs)s",
+        "SELECT gs_id, usr_id, cur_id, gs_groups FROM production.geneset WHERE gs_id = %(gs)s"
+        " FOR UPDATE",
         {"gs": geneset_id},
     )
     geneset = cursor.fetchone()
@@ -222,14 +234,14 @@ def group_role(cursor: Cursor, uid: int, group_id: int) -> str | None:
     return "admin" if row["u2g_privileges"] == GROUP_ADMIN else "member"
 
 
-def group(cursor: Cursor, group_id: int) -> dict:
-    """The group's row.
+def group(cursor: Cursor, group_id: int, lock: bool = False) -> dict:
+    """The group's row; with `lock`, locked to the commit, serialising membership changes.
 
     :raises NotFound: no such group.
     """
     cursor.execute(
         "SELECT grp_id, grp_name, grp_private, grp_created FROM production.grp"
-        " WHERE grp_id = %(grp)s",
+        " WHERE grp_id = %(grp)s" + (" FOR UPDATE" if lock else ""),
         {"grp": group_id},
     )
     row = cursor.fetchone()
@@ -238,13 +250,14 @@ def group(cursor: Cursor, group_id: int) -> dict:
     return row
 
 
-def require_group_member(cursor: Cursor, uid: int, group_id: int) -> str:
+def require_group_member(cursor: Cursor, uid: int, group_id: int, lock: bool = False) -> str:
     """The user's role in the group, if they are in it; a GeneWeaver admin reads any group.
 
+    :param lock: Lock the group first, for a change to its members (`group`).
     :raises NotFound: no such group.
     :raises Forbidden: the user is not in it.
     """
-    group(cursor, group_id)
+    group(cursor, group_id, lock=lock)
     role = group_role(cursor, uid, group_id)
     if role is None:
         if is_site_admin(cursor, uid):
@@ -253,13 +266,15 @@ def require_group_member(cursor: Cursor, uid: int, group_id: int) -> str:
     return role
 
 
-def require_group_admin(cursor: Cursor, uid: int, group_id: int) -> dict:
+def require_group_admin(cursor: Cursor, uid: int, group_id: int, lock: bool = False) -> dict:
     """The group, if the user is one of its admins.
 
+    :param lock: Lock the group first, for a change to it or its members (`group`): the
+        user's role is then read after any change committed ahead of this one.
     :raises NotFound: no such group.
     :raises Forbidden: the user is not one of its admins.
     """
-    row = group(cursor, group_id)
+    row = group(cursor, group_id, lock=lock)
     if group_role(cursor, uid, group_id) != "admin":
         raise Forbidden(f"Only an admin of group {group_id} can change it.")
     return row
