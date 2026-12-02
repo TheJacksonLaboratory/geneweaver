@@ -18,10 +18,11 @@ on:
         required: false
         default: '3.9'
         type: string
+      # Pinned: ubuntu-latest moved to 26.04, for which setup-python publishes no 3.9.
       runner-os:
         description: 'Runner OS'
         required: false
-        default: 'ubuntu-latest'
+        default: 'ubuntu-24.04'
         type: string
 
 jobs:
