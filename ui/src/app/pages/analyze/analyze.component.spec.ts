@@ -1,9 +1,11 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ApiBaseServiceFactory } from 'jax-apiutils';
-import { Observable, of, throwError } from 'rxjs';
+import { BehaviorSubject, Observable, of, throwError } from 'rxjs';
 
 import { AnalyzeComponent, RUN_POLL_INTERVAL_MS } from './analyze.component';
 import { SessionService } from '../../services/session.service';
+import { BASKET_STORAGE_KEY, BasketService } from '../../services/basket.service';
+import { ProjectsService } from '../../services/projects.service';
 import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
 import { ABBA_FIXTURE } from './visualizations/abba-fixture';
 import { FIXTURES } from './visualizations/fixtures';
@@ -1419,5 +1421,142 @@ describe('AnalyzeComponent stored runs (G3-840)', () => {
 
     expect(component.errorMessage).toBe('Run 10 does not show its gene sets.');
     expect(component.running).toBe(false);
+  });
+});
+
+describe('AnalyzeComponent gene sets from the basket or a project (G3-790, G3-796)', () => {
+  let fixture: ComponentFixture<AnalyzeComponent>;
+  let component: AnalyzeComponent;
+  let projects: { list: jest.Mock; genesets: jest.Mock };
+  let state$: BehaviorSubject<{ loginAvailable: boolean; authenticated: boolean }>;
+
+  const apiStub = {
+    get: (path: string) =>
+      path === '/tools' ? of({ object: { tools: TOOL_LIST } }) : (toolForm(path) ?? of({ object: {} })),
+    post: () => of({ object: undefined }),
+  };
+
+  const project = (id: number, name: string) => ({
+    id,
+    name,
+    notes: '',
+    starred: false,
+    owner_id: 1,
+    owner_name: 'Me',
+    is_owner: true,
+    public: false,
+    geneset_count: 2,
+    groups: [],
+  });
+
+  async function create(query: Record<string, string> = {}, signedIn = true): Promise<void> {
+    TestBed.resetTestingModule();
+    state$ = new BehaviorSubject({ loginAvailable: true, authenticated: signedIn });
+    projects = {
+      list: jest.fn().mockReturnValue(of({ own: [project(7, 'Mine')], shared: [project(8, 'Theirs')] })),
+      genesets: jest.fn(),
+    };
+    await TestBed.configureTestingModule({
+      imports: [AnalyzeComponent],
+      providers: [
+        {
+          provide: ApiBaseServiceFactory,
+          useValue: { create: () => apiStub } as unknown as ApiBaseServiceFactory,
+        },
+        {
+          provide: SessionService,
+          useValue: {
+            ...sessionStub,
+            state$,
+            get authenticated() {
+              return state$.value.authenticated;
+            },
+            get current() {
+              return state$.value;
+            },
+          },
+        },
+        { provide: ProjectsService, useValue: projects },
+        provideRouter([]),
+        { provide: ActivatedRoute, useValue: { snapshot: { queryParamMap: convertToParamMap(query) } } },
+      ],
+    }).compileComponents();
+    fixture = TestBed.createComponent(AnalyzeComponent);
+    component = fixture.componentInstance;
+    refresh(fixture);
+    await fixture.whenStable();
+  }
+
+  const host = () => fixture.nativeElement as HTMLElement;
+
+  beforeEach(() => {
+    localStorage.removeItem(BASKET_STORAGE_KEY);
+  });
+
+  it('opens with the basket selected from "Analyze these"', async () => {
+    localStorage.setItem(
+      BASKET_STORAGE_KEY,
+      JSON.stringify([
+        { id: 11, name: 'Eleven', abbreviation: 'E11' },
+        { id: 12, name: 'Twelve' },
+      ]),
+    );
+    await create({ from: 'basket' });
+    expect(component.genesetIdInput).toEqual(['11', '12']);
+    expect(component.handOffNote).toBe('Added 2 gene sets from the basket.');
+    // Labelled chips, not bare ids.
+    expect(component.knownGenesets.map((option) => option.chip)).toEqual(['GS11 · E11', 'GS12 · Twelve']);
+  });
+
+  it('adds the basket to what is selected, without repeats', async () => {
+    await create();
+    TestBed.inject(BasketService).add([
+      { id: 2, name: 'Two' },
+      { id: 3, name: 'Three' },
+    ]);
+    component.genesetIdInput = ['1', '2'];
+    component.addFromBasket();
+    expect(component.genesetIdInput).toEqual(['1', '2', '3']);
+    expect(component.handOffNote).toBe('Added 1 gene set from the basket.');
+    component.addFromBasket();
+    expect(component.handOffNote).toBe('Every gene set in the basket is selected already.');
+  });
+
+  it('offers the user\'s projects, then those shared with them', async () => {
+    await create();
+    expect(projects.list).toHaveBeenCalledTimes(1);
+    expect(component.projectOptions.map((group) => group.label)).toEqual(['Your projects', 'Shared with you']);
+    refresh(fixture);
+    expect(host().querySelector('.project-picker, p-select[inputid="projectPicker"]')).not.toBeNull();
+  });
+
+  it('adds a project\'s gene sets, and says how many are not shared with the user', async () => {
+    await create();
+    projects.genesets.mockReturnValue(
+      of({ project_id: 8, genesets: [{ id: 21, name: 'A' }, { id: 22, name: 'B' }], withheld: 1 }),
+    );
+    component.selectedProjectId = 8;
+    component.addFromProject();
+    expect(projects.genesets).toHaveBeenCalledWith(8);
+    expect(component.genesetIdInput).toEqual(['21', '22']);
+    expect(component.handOffNote).toBe(
+      'Added 2 gene sets from "Theirs". 1 other is not shared with you, so cannot be analyzed.',
+    );
+  });
+
+  it('says when a project\'s gene sets could not be read', async () => {
+    await create();
+    projects.genesets.mockReturnValue(throwError(() => ({ status: 403, error: { detail: 'Project 8 is not shared with you.' } })));
+    component.selectedProjectId = 8;
+    component.addFromProject();
+    expect(component.loadingProject).toBe(false);
+    expect(component.handOffError).toBe('Project 8 is not shared with you.');
+  });
+
+  it('offers no projects to a signed-out user', async () => {
+    await create({}, false);
+    expect(projects.list).not.toHaveBeenCalled();
+    expect(host().querySelector('.add-from-project')).toBeNull();
+    expect(host().querySelector('.add-from-basket')).not.toBeNull();
   });
 });

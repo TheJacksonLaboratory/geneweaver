@@ -1,0 +1,106 @@
+<div class="p-3 basket-page">
+  <p-card header="Basket">
+    <p class="mt-0 text-color-secondary">
+      Gene sets you have picked from <a routerLink="/search">search results</a> and gene set pages,
+      to analyze together or save as a project. The basket is kept in this browser.
+    </p>
+
+    @if (basket.count() === 0) {
+      <app-empty-state
+        icon="pi-shopping-bag"
+        title="Your basket is empty"
+        detail="Add gene sets with the + button on search results, or Add to basket on a gene set's page.">
+        <p-button label="Search gene sets" icon="pi pi-search" routerLink="/search" [outlined]="true" size="small" />
+      </app-empty-state>
+    } @else {
+      <div class="flex flex-wrap align-items-center gap-2 mb-3">
+        <strong class="basket-count mr-2">{{ countLabel() }}</strong>
+        <p-button
+          label="Analyze these"
+          icon="pi pi-chart-bar"
+          size="small"
+          routerLink="/analyze"
+          [queryParams]="{ from: 'basket' }"
+          styleClass="analyze-basket"
+        />
+        <p-button
+          [label]="confirmingClear ? 'Empty the basket?' : 'Clear basket'"
+          [icon]="confirmingClear ? 'pi pi-exclamation-triangle' : 'pi pi-trash'"
+          [severity]="confirmingClear ? 'danger' : 'secondary'"
+          [outlined]="!confirmingClear"
+          size="small"
+          styleClass="clear-basket"
+          (onClick)="clear()"
+        />
+        @if (confirmingClear) {
+          <p-button label="Keep" [text]="true" size="small" (onClick)="confirmingClear = false" />
+        }
+      </div>
+
+      <!-- Save as a project (G3-796): the user's own record, so it needs sign-in. -->
+      <div class="surface-50 border-round p-3 mb-3 save-panel">
+        @if (session.authenticated) {
+          <div class="formgrid grid">
+            <div class="field col-12 md:col-6 mb-2">
+              <label for="newProjectName" class="block mb-1 text-sm">Save as a new project</label>
+              <div class="flex gap-2">
+                <input
+                  pInputText
+                  id="newProjectName"
+                  class="flex-1 min-w-0"
+                  placeholder="Project name"
+                  maxlength="255"
+                  [(ngModel)]="newProjectName"
+                  (keyup.enter)="saveAsProject()"
+                />
+                <p-button label="Save" icon="pi pi-save" size="small" [disabled]="!canSaveNew"
+                  styleClass="save-project" (onClick)="saveAsProject()" />
+              </div>
+            </div>
+            <div class="field col-12 md:col-6 mb-2">
+              <label for="targetProject" class="block mb-1 text-sm">Or add to one of your projects</label>
+              <div class="flex gap-2">
+                <p-select
+                  inputId="targetProject"
+                  class="flex-1 min-w-0"
+                  [options]="ownProjects"
+                  optionLabel="name"
+                  optionValue="id"
+                  [(ngModel)]="targetProjectId"
+                  [filter]="ownProjects.length > 8"
+                  filterBy="name"
+                  [loading]="projectsLoading"
+                  [placeholder]="ownProjects.length || projectsLoading ? 'Choose a project' : 'You have no projects yet'"
+                  [disabled]="!ownProjects.length"
+                  appendTo="body"
+                >
+                  <ng-template let-project pTemplate="item">
+                    {{ project.name }}
+                    <small class="ml-2 text-color-secondary">{{ genesetCount(project.geneset_count) }}</small>
+                  </ng-template>
+                </p-select>
+                <p-button label="Add" icon="pi pi-plus" size="small" [disabled]="!canAddToProject"
+                  styleClass="add-to-project" (onClick)="addToProject()" />
+              </div>
+              @if (projectsError) {
+                <small class="block mt-1 text-orange-600 projects-error">
+                  {{ projectsError }}
+                  <a href="" (click)="$event.preventDefault(); loadProjects()">Try again</a>
+                </small>
+              }
+            </div>
+          </div>
+        } @else if (session.current) {
+          <span class="text-sm sign-in-to-save">
+            Sign in to save the basket as a project.
+            @if (session.current.loginAvailable) {
+              <a class="ml-1" [href]="session.signInUrl()">Sign in</a>
+            }
+          </span>
+        }
+      </div>
+
+      <app-gene-set-list [geneSets]="basket.genesets()" [sortable]="false"></app-gene-set-list>
+    }
+  </p-card>
+</div>

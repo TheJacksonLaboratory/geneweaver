@@ -18,6 +18,10 @@ import { TableModule } from 'primeng/table';
 /* Local Imports */
 import { environment } from '../../../environments/environment';
 import { SessionService } from '../../services/session.service';
+import { BasketGeneSet, BasketService } from '../../services/basket.service';
+import { Project, ProjectsService } from '../../services/projects.service';
+import { GenesetOption, toOption } from '../../search/geneset-options';
+import { describeHttpError } from '../../utils/http-error';
 import { AbbaResult, parseGeneList } from './visualizations/abba-models';
 import { AbbaResultComponent } from './visualizations/abba-result.component';
 import { GenesetPickerComponent } from './geneset-picker.component';
@@ -267,6 +271,21 @@ export class AnalyzeComponent implements OnInit, OnDestroy {
 
   /** Gene set ids as typed by the user; validated before the call. */
   genesetIdInput: string[] = [];
+
+  readonly basket = inject(BasketService);
+  private readonly projects = inject(ProjectsService);
+  /** Gene sets brought in from the basket or a project, so the picker can label them. */
+  knownGenesets: GenesetOption[] = [];
+  /** The user's projects and those shared with them, to take gene sets from (G3-796). */
+  projectOptions: { label: string; items: Project[] }[] = [];
+  projectsLoading = false;
+  private projectsRequested = false;
+  selectedProjectId?: number;
+  loadingProject = false;
+  /** What happened when gene sets were last brought in from the basket or a project. */
+  handOffNote?: string;
+  handOffError?: string;
+  private sessionChanges?: Subscription;
 
   /**
    * Which of each gene set's genes take part: every gene (the default), each gene set's
@@ -522,6 +541,16 @@ export class AnalyzeComponent implements OnInit, OnDestroy {
 
   ngOnInit(): void {
     this.loadTools();
+    // `?from=basket`: "Analyze these" on the basket page (G3-790).
+    if (this.route.snapshot.queryParamMap.get('from') === 'basket') {
+      this.addFromBasket();
+    }
+    // Projects are the user's: list them once signed in.
+    this.sessionChanges = this.session.state$?.pipe(renderAfter(this.changes)).subscribe((state) => {
+      if (state?.authenticated && !this.projectsRequested) {
+        this.loadProjects();
+      }
+    });
     // `?run=<id>`: a stored run opened from My analyses.
     const run = Number(this.route.snapshot.queryParamMap.get('run'));
     if (Number.isInteger(run) && run > 0) {
@@ -530,7 +559,98 @@ export class AnalyzeComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.sessionChanges?.unsubscribe();
     this.stopPolling();
+  }
+
+  /**
+   * Add gene sets to the selection, labelled, skipping those already in it; how many were
+   * new. Gene sets come from the basket or a project (G3-790, G3-796).
+   */
+  private addGenesets(genesets: BasketGeneSet[]): number {
+    const have = new Set(this.genesetIds);
+    const fresh = genesets.filter((geneset) => !have.has(geneset.id) && !!have.add(geneset.id));
+    this.knownGenesets = [...this.knownGenesets, ...genesets.map((geneset) => toOption(geneset))];
+    if (fresh.length) {
+      this.genesetIdInput = [...this.genesetIdInput, ...fresh.map((geneset) => String(geneset.id))];
+    }
+    return fresh.length;
+  }
+
+  /** Add the basket's gene sets to the selection. */
+  addFromBasket(): void {
+    this.handOffError = undefined;
+    const added = this.addGenesets(this.basket.genesets());
+    this.handOffNote = added
+      ? `Added ${added} gene set${added === 1 ? '' : 's'} from the basket.`
+      : 'Every gene set in the basket is selected already.';
+  }
+
+  /** The user's projects and those shared with them. */
+  loadProjects(): void {
+    this.projectsRequested = true;
+    this.projectsLoading = true;
+    this.projects
+      .list()
+      .pipe(renderAfter(this.changes))
+      .subscribe({
+        next: ({ own, shared }) => {
+          this.projectOptions = [
+            { label: 'Your projects', items: own },
+            { label: 'Shared with you', items: shared },
+          ].filter((group) => group.items.length);
+          this.projectsLoading = false;
+        },
+        error: (error: HttpFailure) => {
+          this.projectsLoading = false;
+          this.handOffError = describeHttpError(error, 'list your projects');
+        },
+      });
+  }
+
+  get hasProjects(): boolean {
+    return this.projectOptions.some((group) => group.items.length);
+  }
+
+  /** Add the chosen project's gene sets -- those the user can read -- to the selection. */
+  addFromProject(): void {
+    const projectId = this.selectedProjectId;
+    const project = this.projectOptions
+      .flatMap((group) => group.items)
+      .find((candidate) => candidate.id === projectId);
+    if (!project || this.loadingProject) {
+      return;
+    }
+    this.loadingProject = true;
+    this.handOffError = undefined;
+    this.handOffNote = undefined;
+    this.projects
+      .genesets(project.id)
+      .pipe(renderAfter(this.changes))
+      .subscribe({
+        next: (result) => {
+          this.loadingProject = false;
+          const added = this.addGenesets(result.genesets);
+          const notes = [
+            added
+              ? `Added ${added} gene set${added === 1 ? '' : 's'} from "${project.name}".`
+              : result.genesets.length
+                ? `Every gene set in "${project.name}" is selected already.`
+                : `"${project.name}" has no gene sets you can read.`,
+          ];
+          if (result.withheld) {
+            notes.push(
+              `${result.withheld} other${result.withheld === 1 ? ' is' : 's are'} not shared with you, ` +
+                'so cannot be analyzed.',
+            );
+          }
+          this.handOffNote = notes.join(' ');
+        },
+        error: (error: HttpFailure) => {
+          this.loadingProject = false;
+          this.handOffError = describeHttpError(error, `read the gene sets of "${project.name}"`);
+        },
+      });
   }
 
   /** Fetch the registered tools and whether each can run. */

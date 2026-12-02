@@ -29,6 +29,9 @@ import { convertModel} from '../../utils/utils';
 import { Router } from '@angular/router';
 import { SimilarGenesetsComponent } from './similar/similar-genesets.component';
 import { renderAfter } from '../../utils/render-after';
+import { BasketToggleComponent } from '../../components/basket-toggle/basket-toggle.component';
+import { EmptyStateComponent } from '../../components/empty-state/empty-state.component';
+import { describeHttpError, HttpFailure } from '../../utils/http-error';
 
 @Component({
   selector: 'app-gene-set',
@@ -47,7 +50,9 @@ import { renderAfter } from '../../utils/render-after';
     OntologyAnnotationsComponent,
     MenuModule,
     ButtonModule,
-    SimilarGenesetsComponent
+    SimilarGenesetsComponent,
+    BasketToggleComponent,
+    EmptyStateComponent,
 ],
   templateUrl: './geneset.component.html',
   styleUrl: './geneset.component.css',
@@ -55,7 +60,7 @@ import { renderAfter } from '../../utils/render-after';
 export class GeneSetComponent implements OnInit {
   private route = inject(ActivatedRoute);
   private apiBaseServiceFactory = inject(ApiBaseServiceFactory);
-  private router = inject(Router);
+  readonly router = inject(Router);
   /** Marks the view for checking after async updates: the app runs without zone.js. */
   private readonly changes = inject(ChangeDetectorRef);
 
@@ -63,6 +68,8 @@ export class GeneSetComponent implements OnInit {
   pubmedUrl: string = environment.urls.pubmed + '/';
   genesetDetails: any;
   geneset: any;
+  /** Why the gene set could not be loaded; shown in place of the page. */
+  loadError?: string;
   geneset_values: any[] = [];
   publication: any;
   has_publication = false;
@@ -144,6 +151,7 @@ export class GeneSetComponent implements OnInit {
   }
 
   private fetchGenesetDetails(genesetId: string) {
+    this.loadError = undefined;
     this.gwApi.get(`/genesets/${genesetId}`).pipe(renderAfter(this.changes)).subscribe({
       next: (response) => {
         this.genesetDetails = response.object;
@@ -159,9 +167,8 @@ export class GeneSetComponent implements OnInit {
           this.configMenuItems[1].disabled = false;
         }
       },
-      error: (error) => {
-        console.error('Error fetching geneset details:', error);
-        // Handle error appropriately
+      error: (error: HttpFailure) => {
+        this.loadError = describeHttpError(error, `load gene set GS${genesetId}`);
       },
     });
   }

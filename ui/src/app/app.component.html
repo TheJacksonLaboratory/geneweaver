@@ -3,6 +3,12 @@
     <div class="flex align-items-center w-full">
       <div class="ml-2 text-sm">A new search experiment from GeneWeaver.</div>
       <div class="ml-2 ml-auto text-xs">v{{version}}</div>
+      <!-- The basket (G3-790), with its count, on every page. -->
+      <a class="ml-3 text-xs basket-link white-space-nowrap" routerLink="/basket"
+        [attr.aria-label]="'Basket, ' + basketLabel()">
+        <i class="pi pi-shopping-bag text-xs" aria-hidden="true"></i>
+        Basket <span class="basket-count font-bold">{{ basket.count() }}</span>
+      </a>
       <!-- Sign-in is server-side (the API holds the Auth0 client secret), so these are
       plain links to the API, not client-side auth calls. -->
       @if (session.state$ | async; as state) {
@@ -24,4 +30,6 @@
     </div>
   </p-message>
   <router-outlet />
+  <!-- The one toast surface (NotifyService, G3-790): outcomes of actions, never blocking. -->
+  <p-toast position="top-right" />
 </main>

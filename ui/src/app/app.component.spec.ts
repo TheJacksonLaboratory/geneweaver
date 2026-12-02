@@ -3,12 +3,15 @@ import { AppComponent } from './app.component';
 import { RouterModule } from '@angular/router';
 import { BehaviorSubject } from 'rxjs';
 import { SessionService } from './services/session.service';
+import { MessageService } from 'primeng/api';
+import { BASKET_STORAGE_KEY, BasketService } from './services/basket.service';
 
 describe('AppComponent', () => {
   beforeEach(async () => {
     await TestBed.configureTestingModule({
       imports: [AppComponent, RouterModule.forRoot([])],
       providers: [
+        MessageService,
         {
           provide: SessionService,
           useValue: {
@@ -46,5 +49,26 @@ describe('AppComponent', () => {
     expect(form.getAttribute('action')).toBe('/api/sessions/logout');
     expect(form.querySelector('button')?.textContent).toContain('Sign out');
     expect(fixture.nativeElement.querySelector('a[href="/api/sessions/logout"]')).toBeNull();
+  });
+
+  it('shows the basket and its count on every page (G3-790)', () => {
+    localStorage.removeItem(BASKET_STORAGE_KEY);
+    const fixture = TestBed.createComponent(AppComponent);
+    const basket = TestBed.inject(BasketService);
+    basket.clear();
+    fixture.detectChanges();
+    const link: HTMLAnchorElement = fixture.nativeElement.querySelector('a.basket-link');
+    expect(link.getAttribute('href')).toBe('/basket');
+    expect(link.querySelector('.basket-count')?.textContent).toBe('0');
+    basket.add([{ id: 1, name: 'A' }]);
+    fixture.detectChanges();
+    expect(link.querySelector('.basket-count')?.textContent).toBe('1');
+    expect(link.getAttribute('aria-label')).toBe('Basket, 1 gene set');
+  });
+
+  it('has the toast outlet that NotifyService reports to', () => {
+    const fixture = TestBed.createComponent(AppComponent);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('p-toast')).not.toBeNull();
   });
 });

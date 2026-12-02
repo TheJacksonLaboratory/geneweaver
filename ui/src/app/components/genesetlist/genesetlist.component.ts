@@ -5,6 +5,8 @@ import { TableModule } from "primeng/table";
 import { TagModule } from "primeng/tag";
 import { Button } from "primeng/button";
 import { GeneSet } from "../../models/gene-set";
+import { BasketGeneSet } from '../../services/basket.service';
+import { BasketToggleComponent } from '../basket-toggle/basket-toggle.component';
 import { TierTagComponent } from "../tiertag/tiertag.component";
 import { RippleModule } from 'primeng/ripple';
 import {
@@ -27,14 +29,21 @@ export const SORTABLE_COLUMNS: { key: SortKey; label: string }[] = [
 
 @Component({
   selector: 'app-gene-set-list',
-  imports: [TableModule, TagModule, Button, TierTagComponent, RippleModule],
+  imports: [TableModule, TagModule, Button, TierTagComponent, RippleModule, BasketToggleComponent],
   templateUrl: './genesetlist.component.html',
   styleUrl: './genesetlist.component.scss',
 })
+/**
+ * A table of gene sets: search results, and the basket (G3-790). Each row has the basket
+ * toggle; headers sort through `sortChange` where `sortable`.
+ */
 export class GeneSetListComponent {
   private router = inject(Router);
 
-  readonly geneSets = input<GeneSet[]>([]);
+  /** Search results, or the basket's leaner records: the columns show what each has. */
+  readonly geneSets = input<(BasketGeneSet & Partial<GeneSet>)[]>([]);
+  /** Whether the headers sort (the search's); the basket's are plain. */
+  readonly sortable = input(true);
   /** The order the results are in, to mark the sorted column. */
   readonly sort = input<Sort>({ by: null, order: 'asc' });
   /**
