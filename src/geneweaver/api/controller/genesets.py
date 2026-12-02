@@ -17,11 +17,13 @@ from jax.apiutils import CollectionResponse, Response
 from geneweaver.api import dependencies as deps
 from geneweaver.api.schemas.auth import UserInternal
 from geneweaver.api.schemas.search import GenesetSearch
+from geneweaver.api.schemas.sharing import GroupIds
 from geneweaver.api.services import geneset as geneset_service
+from geneweaver.api.services import geneset_sharing as sharing_service
 from geneweaver.api.services import publications as publication_service
 
 from . import message as api_message
-from .utilities import raise_http_error
+from .utilities import raise_http_error, refuse_on_access_error
 
 router = APIRouter(prefix="/genesets", tags=["genesets"])
 
@@ -418,3 +420,58 @@ def delete_geneset_ontology_term(
     )
 
     raise_http_error(response)
+
+
+SharedGenesetId = Annotated[int, Path(ge=1, description=api_message.GENESET_ID)]
+
+
+@router.get("/{geneset_id}/groups")
+def get_geneset_sharing(
+    geneset_id: SharedGenesetId,
+    cursor: deps.CursorDep,
+    user: UserInternal | None = Security(deps.optional_full_user),
+) -> Response:
+    """Whom a gene set is shared with (G3-796): `public`, and the `groups`.
+
+    Its owner (or a GeneWeaver admin) sees every group; anyone else who can read it sees the
+    groups of theirs it is shared through. 403 if you cannot read it.
+    """
+    return Response(
+        object=refuse_on_access_error(
+            lambda: sharing_service.get_sharing(cursor, user, geneset_id)
+        )
+    )
+
+
+@router.post("/{geneset_id}/groups")
+def share_geneset(
+    geneset_id: SharedGenesetId,
+    body: GroupIds,
+    cursor: deps.CursorDep,
+    user: UserInternal | None = Security(deps.optional_full_user),
+) -> Response:
+    """Share a private gene set with groups of yours too; its owner or a GeneWeaver admin.
+
+    Members of those groups can then read it on every gene-set and tool endpoint. 409 for a
+    public gene set, which everyone can read already.
+    """
+    return Response(
+        object=refuse_on_access_error(
+            lambda: sharing_service.share(cursor, user, geneset_id, body.group_ids)
+        )
+    )
+
+
+@router.delete("/{geneset_id}/groups/{group_id}")
+def unshare_geneset(
+    geneset_id: SharedGenesetId,
+    group_id: Annotated[int, Path(ge=1, description="A group id (`grp_id`).")],
+    cursor: deps.CursorDep,
+    user: UserInternal | None = Security(deps.optional_full_user),
+) -> Response:
+    """Stop sharing a gene set with a group; its owner or a GeneWeaver admin."""
+    return Response(
+        object=refuse_on_access_error(
+            lambda: sharing_service.unshare(cursor, user, geneset_id, group_id)
+        )
+    )
