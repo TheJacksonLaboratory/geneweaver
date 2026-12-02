@@ -506,9 +506,6 @@ def _geneset_graph_input(cursor, geneset_ids, memberships, parameters) -> dict:
         min_degree = "auto"
     else:
         min_degree = int(min_degree)
-    emphasis = parameters.get("emphasis_genes") or []
-    if isinstance(emphasis, str):
-        emphasis = [gene for gene in emphasis.replace(",", " ").split() if gene]
     return {
         "geneset_ids": _as_strings(geneset_ids),
         "gene_memberships": memberships,
@@ -516,8 +513,15 @@ def _geneset_graph_input(cursor, geneset_ids, memberships, parameters) -> dict:
         "min_degree": min_degree,
         # Legacy's "Suppress disconnected", On by default.
         "suppress_disconnected": flag(parameters, "suppress_disconnected", True),
-        "emphasis_genes": list(emphasis),
+        "emphasis_genes": emphasis_genes(parameters),
     }
+
+
+def emphasis_genes(parameters: dict[str, Any]) -> list[str]:
+    """The genes to highlight: a list, or a string separated by spaces or commas."""
+    value = parameters.get("emphasis_genes") or []
+    items = value.replace(",", " ").split() if isinstance(value, str) else value
+    return [str(gene).strip() for gene in items if str(gene).strip()]
 
 
 def _gene_set_ids(value: Any) -> list[int]:
@@ -721,6 +725,7 @@ def _phenome_map_envelope(cursor, geneset_ids, memberships, parameters) -> dict:
     # pydantic parses the options (strictly for the booleans: "false" is False).
     validated = PhenomeMapInput(
         gene_sets=memberships,
+        emphasis_genes=emphasis_genes(parameters),
         **{key: parameters[key] for key in PHENOME_MAP_PARAMETERS if key in parameters},
     )
     return {"tool": "phenome_map", "input": validated.model_dump(mode="json")}

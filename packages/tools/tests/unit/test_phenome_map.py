@@ -100,6 +100,13 @@ def test_emphasis_flag() -> None:
     assert emphasized == {("GS1",)}
 
 
+def test_emphasis_ignores_case() -> None:
+    """A symbol typed in another case still emphasises its gene, as in GeneSet Graph."""
+    out = _tool().run(PhenomeMapInput(gene_sets={"GS1": ["g1"]}, emphasis_genes=["G3"]))
+    emphasized = {tuple(n.genesets) for n in out.nodes if n.emphasize}
+    assert emphasized == {("GS1",)}
+
+
 def test_pvalue_trim_removes_high_score_links() -> None:
     """A strict threshold drops links scoring above it, leaving unconnected nodes trimmed."""
     out = _tool().run(PhenomeMapInput(gene_sets={"GS1": ["g1"]}, p_value_threshold=0.7))

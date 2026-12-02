@@ -1,12 +1,17 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ApiBaseServiceFactory } from 'jax-apiutils';
-import { Observable, of, throwError } from 'rxjs';
+import { BehaviorSubject, Observable, of, Subject, throwError } from 'rxjs';
 
 import { AnalyzeComponent, RUN_POLL_INTERVAL_MS } from './analyze.component';
 import { SessionService } from '../../services/session.service';
+import { BASKET_STORAGE_KEY, BasketService } from '../../services/basket.service';
+import { ProjectsService } from '../../services/projects.service';
 import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
 import { ABBA_FIXTURE } from './visualizations/abba-fixture';
 import { FIXTURES } from './visualizations/fixtures';
+// What `GET /tools/{tool}` serves for dev's `tool_param` rows; the API's test suite fails if
+// this file is not what its catalog builds (`test_the_analyze_pages_fixture_is_what_the_api_describes`).
+import * as TOOL_FORMS from './tool-forms.fixture.json';
 
 /** A signed-in session; analyses require one. Tests of the signed-out page set it to false. */
 const sessionStub = {
@@ -19,6 +24,21 @@ const sessionStub = {
   signOutUrl: () => '/api/sessions/logout',
 };
 const sessionProvider = { provide: SessionService, useValue: sessionStub };
+
+/** `GET /tools/{tool}` -- not `/tools/runs/...` -- answered with the tool's form, else nothing. */
+function toolForm(path: string): Observable<unknown> | undefined {
+  const match = /^\/tools\/(?!runs\b)([a-z_]+)$/.exec(path);
+  if (!match) {
+    return undefined;
+  }
+  const forms = TOOL_FORMS as Record<string, unknown>;
+  return of({ object: { parameters: forms[match[1]] ?? [] } });
+}
+
+/** The body `GET /tools/{tool}` answers with for this tool. */
+function toolFormBody(tool: string): unknown {
+  return { object: { parameters: (TOOL_FORMS as Record<string, unknown>)[tool] ?? [] } };
+}
 
 /** What `GET /tools` returns: every registered tool, runnable or not. */
 const TOOL_LIST = {
@@ -60,7 +80,7 @@ describe('AnalyzeComponent', () => {
   /** A stub standing in for the real API client, since the component now fetches on init. */
   const apiStub = {
     get: (path: string) =>
-      path === '/tools' ? toolsResponse() : of({ object: {} }),
+      path === '/tools' ? toolsResponse() : (toolForm(path) ?? of({ object: {} })),
     post: (path: string, body: unknown) => {
       posted.push({ path, body });
       return of({ object: { tool: 'stub', geneset_ids: [], gene_counts: {}, result: {} } });
@@ -180,7 +200,8 @@ describe('AnalyzeComponent tool list', () => {
   let posted: { path: string; body: unknown }[];
 
   const apiStub = {
-    get: (path: string) => (path === '/tools' ? toolsResponse() : of({ object: {} })),
+    get: (path: string) =>
+      path === '/tools' ? toolsResponse() : (toolForm(path) ?? of({ object: {} })),
     post: (path: string, body: unknown) => {
       posted.push({ path, body });
       return of({ object: { tool: 'stub', geneset_ids: [], gene_counts: {}, result: {} } });
@@ -318,6 +339,27 @@ describe('AnalyzeComponent tool options', () => {
   let component: AnalyzeComponent;
   let fixture: ComponentFixture<AnalyzeComponent>;
   let posted: { path: string; body: unknown }[];
+  /** Each `GET /tools/{tool}` the page made, in order. */
+  let formRequests: string[];
+  /** Whether `GET /tools/{tool}` fails. */
+  let failForms: boolean;
+  /** Forms whose answer the test releases itself, by path. */
+  let heldForms: Map<string, Subject<unknown>>;
+
+  const formRequested = (path: string): Observable<unknown> | undefined => {
+    const form = toolForm(path);
+    if (form) {
+      formRequests.push(path);
+      const held = heldForms.get(path);
+      if (held) {
+        return held;
+      }
+      if (failForms) {
+        return throwError(() => ({ status: 500, error: { detail: 'Database unavailable.' } }));
+      }
+    }
+    return form;
+  };
 
   const apiStub = {
     get: (path: string) =>
@@ -330,7 +372,7 @@ describe('AnalyzeComponent tool options', () => {
               ),
             },
           })
-        : of({ object: {} }),
+        : (formRequested(path) ?? of({ object: {} })),
     post: (path: string, body: unknown) => {
       posted.push({ path, body });
       return of({ object: { tool: 'stub', geneset_ids: [], gene_counts: {}, result: {} } });
@@ -339,6 +381,9 @@ describe('AnalyzeComponent tool options', () => {
 
   beforeEach(async () => {
     posted = [];
+    formRequests = [];
+    failForms = false;
+    heldForms = new Map();
     TestBed.resetTestingModule();
     await TestBed.configureTestingModule({
       imports: [AnalyzeComponent],
@@ -417,6 +462,7 @@ describe('AnalyzeComponent tool options', () => {
           p_value_threshold: 1.0,
           min_genes: 1,
           max_level: 40,
+          emphasis_genes: [],
           threshold: 'none',
         },
       },
@@ -433,13 +479,14 @@ describe('AnalyzeComponent tool options', () => {
     const pairwise = page.querySelector<HTMLInputElement>('#option-pairwise_deletion')!;
     pairwise.click();
     const threshold = page.querySelector<HTMLSelectElement>('#option-p_value_threshold')!;
-    // The choices are legacy's, labels as written.
+    // The choices are legacy's, labels as written, with its default (1.0) its list leaves out.
     expect(Array.from(threshold.options).map((option) => option.textContent?.trim())).toEqual([
       '1.0',
       '0.5',
       '0.10',
       '0.05',
       '0.01',
+      '0',
     ]);
     threshold.selectedIndex = 3;
     threshold.dispatchEvent(new Event('input'));
@@ -558,6 +605,94 @@ describe('AnalyzeComponent tool options', () => {
     expect(component.canRun).toBe(true);
   });
 
+  it("builds each tool's form from GET /tools/{tool}, once per tool", async () => {
+    await choose('dbscan');
+    await choose('combine');
+    await choose('dbscan');
+    expect(formRequests).toEqual(['/tools/upset', '/tools/dbscan', '/tools/combine']);
+    expect(component.visibleOptions.map((option) => option.label)).toEqual([
+      'Homology',
+      'Epsilon',
+      'Minimum points',
+    ]);
+  });
+
+  it('can run a tool whose form arrived while another was selected (review on PR #48)', async () => {
+    // UpSet is loaded; DBSCAN is chosen, then UpSet again before DBSCAN's form arrives.
+    const dbscanForm = new Subject<unknown>();
+    heldForms.set('/tools/dbscan', dbscanForm);
+    await choose('dbscan');
+    expect(component.optionsLoading).toBe(true);
+    await choose('upset');
+    expect(component.optionsLoading).toBe(false);
+    dbscanForm.next(toolFormBody('dbscan'));
+    dbscanForm.complete();
+
+    await choose('dbscan');
+    expect(component.optionsLoading).toBe(false);
+    expect(component.visibleOptions.map((option) => option.key)).toContain('epsilon');
+    expect(formRequests.filter((path) => path === '/tools/dbscan')).toHaveLength(1);
+  });
+
+  it('does not ask twice for a form already on its way', async () => {
+    const dbscanForm = new Subject<unknown>();
+    heldForms.set('/tools/dbscan', dbscanForm);
+    await choose('dbscan');
+    await choose('upset');
+    await choose('dbscan');
+    expect(formRequests.filter((path) => path === '/tools/dbscan')).toHaveLength(1);
+    expect(component.optionsLoading).toBe(true);
+    dbscanForm.next(toolFormBody('dbscan'));
+    dbscanForm.complete();
+    refresh(fixture);
+    expect(component.optionsLoading).toBe(false);
+    expect(component.visibleOptions.map((option) => option.key)).toContain('epsilon');
+  });
+
+  it('cannot run without the tool\'s form, and says why', async () => {
+    failForms = true;
+    const page = await choose('dbscan');
+    expect(component.canRun).toBe(false);
+    expect(page.querySelector('.options-error')?.textContent).toContain(
+      'The DBSCAN options could not be loaded',
+    );
+    expect(page.querySelector('.tool-options')).toBeNull();
+  });
+
+  it("GeneSet Graph's minimum degree offers Auto, and sends it as legacy's word", async () => {
+    const page = await choose('geneset_graph');
+    const degree = page.querySelector<HTMLSelectElement>('#option-min_degree')!;
+    expect(degree.options[0].textContent?.trim()).toBe('Auto');
+    expect(degree.options[degree.selectedIndex].textContent?.trim()).toBe('1');
+    degree.selectedIndex = 0;
+    degree.dispatchEvent(new Event('input'));
+    refresh(fixture);
+    expect(runAndRead().body).toMatchObject({ parameters: { min_degree: 'auto' } });
+  });
+
+  it('sends the emphasis genes typed for GeneSet Graph as a list', async () => {
+    const page = await choose('geneset_graph');
+    const genes = page.querySelector<HTMLTextAreaElement>('#option-emphasis_genes')!;
+    expect(page.querySelector(`label[for="${genes.id}"]`)?.textContent).toBe('Emphasis genes');
+    expect(genes.getAttribute('aria-describedby')).toBe('option-emphasis_genes-help');
+    component.optionValues['emphasis_genes'] = 'Drd2, th\nComt drd2';
+    expect(runAndRead().body).toMatchObject({
+      parameters: { emphasis_genes: ['Drd2', 'th', 'Comt'] },
+    });
+  });
+
+  it('keeps the emphasis genes for the next tool that takes them, and only for those', async () => {
+    await choose('geneset_graph');
+    component.optionValues['emphasis_genes'] = 'Drd2 Th';
+    await choose('dbscan');
+    expect(component.optionValues).not.toHaveProperty('emphasis_genes');
+    expect((runAndRead().body as { parameters: object }).parameters).not.toHaveProperty(
+      'emphasis_genes',
+    );
+    await choose('phenome_map');
+    expect(runAndRead().body).toMatchObject({ parameters: { emphasis_genes: ['Drd2', 'Th'] } });
+  });
+
   /** The threshold part of a request, wherever the tool's endpoint puts its options. */
   const sentThresholds = (tool: string) => {
     const body = runAndRead().body as Record<string, unknown> & { parameters?: Record<string, unknown> };
@@ -645,6 +780,10 @@ describe('AnalyzeComponent pending runs', () => {
     get: (path: string) => {
       if (path === '/tools') {
         return of({ object: { tools: TOOL_LIST } });
+      }
+      const form = toolForm(path);
+      if (form) {
+        return form;
       }
       polled.push(path);
       return of({ object: pollResponses.shift() });
@@ -1119,6 +1258,10 @@ describe('AnalyzeComponent stored runs (G3-840)', () => {
 
   const apiStub = {
     get: (path: string) => {
+      const form = toolForm(path);
+      if (form) {
+        return form;
+      }
       requests.push({ method: 'GET', path });
       if (path === '/tools') {
         return of({ object: { tools: TOOL_LIST } });
@@ -1322,5 +1465,142 @@ describe('AnalyzeComponent stored runs (G3-840)', () => {
 
     expect(component.errorMessage).toBe('Run 10 does not show its gene sets.');
     expect(component.running).toBe(false);
+  });
+});
+
+describe('AnalyzeComponent gene sets from the basket or a project (G3-790, G3-796)', () => {
+  let fixture: ComponentFixture<AnalyzeComponent>;
+  let component: AnalyzeComponent;
+  let projects: { list: jest.Mock; genesets: jest.Mock };
+  let state$: BehaviorSubject<{ loginAvailable: boolean; authenticated: boolean }>;
+
+  const apiStub = {
+    get: (path: string) =>
+      path === '/tools' ? of({ object: { tools: TOOL_LIST } }) : (toolForm(path) ?? of({ object: {} })),
+    post: () => of({ object: undefined }),
+  };
+
+  const project = (id: number, name: string) => ({
+    id,
+    name,
+    notes: '',
+    starred: false,
+    owner_id: 1,
+    owner_name: 'Me',
+    is_owner: true,
+    public: false,
+    geneset_count: 2,
+    groups: [],
+  });
+
+  async function create(query: Record<string, string> = {}, signedIn = true): Promise<void> {
+    TestBed.resetTestingModule();
+    state$ = new BehaviorSubject({ loginAvailable: true, authenticated: signedIn });
+    projects = {
+      list: jest.fn().mockReturnValue(of({ own: [project(7, 'Mine')], shared: [project(8, 'Theirs')] })),
+      genesets: jest.fn(),
+    };
+    await TestBed.configureTestingModule({
+      imports: [AnalyzeComponent],
+      providers: [
+        {
+          provide: ApiBaseServiceFactory,
+          useValue: { create: () => apiStub } as unknown as ApiBaseServiceFactory,
+        },
+        {
+          provide: SessionService,
+          useValue: {
+            ...sessionStub,
+            state$,
+            get authenticated() {
+              return state$.value.authenticated;
+            },
+            get current() {
+              return state$.value;
+            },
+          },
+        },
+        { provide: ProjectsService, useValue: projects },
+        provideRouter([]),
+        { provide: ActivatedRoute, useValue: { snapshot: { queryParamMap: convertToParamMap(query) } } },
+      ],
+    }).compileComponents();
+    fixture = TestBed.createComponent(AnalyzeComponent);
+    component = fixture.componentInstance;
+    refresh(fixture);
+    await fixture.whenStable();
+  }
+
+  const host = () => fixture.nativeElement as HTMLElement;
+
+  beforeEach(() => {
+    localStorage.removeItem(BASKET_STORAGE_KEY);
+  });
+
+  it('opens with the basket selected from "Analyze these"', async () => {
+    localStorage.setItem(
+      BASKET_STORAGE_KEY,
+      JSON.stringify([
+        { id: 11, name: 'Eleven', abbreviation: 'E11' },
+        { id: 12, name: 'Twelve' },
+      ]),
+    );
+    await create({ from: 'basket' });
+    expect(component.genesetIdInput).toEqual(['11', '12']);
+    expect(component.handOffNote).toBe('Added 2 gene sets from the basket.');
+    // Labelled chips, not bare ids.
+    expect(component.knownGenesets.map((option) => option.chip)).toEqual(['GS11 · E11', 'GS12 · Twelve']);
+  });
+
+  it('adds the basket to what is selected, without repeats', async () => {
+    await create();
+    TestBed.inject(BasketService).add([
+      { id: 2, name: 'Two' },
+      { id: 3, name: 'Three' },
+    ]);
+    component.genesetIdInput = ['1', '2'];
+    component.addFromBasket();
+    expect(component.genesetIdInput).toEqual(['1', '2', '3']);
+    expect(component.handOffNote).toBe('Added 1 gene set from the basket.');
+    component.addFromBasket();
+    expect(component.handOffNote).toBe('Every gene set in the basket is selected already.');
+  });
+
+  it('offers the user\'s projects, then those shared with them', async () => {
+    await create();
+    expect(projects.list).toHaveBeenCalledTimes(1);
+    expect(component.projectOptions.map((group) => group.label)).toEqual(['Your projects', 'Shared with you']);
+    refresh(fixture);
+    expect(host().querySelector('.project-picker, p-select[inputid="projectPicker"]')).not.toBeNull();
+  });
+
+  it('adds a project\'s gene sets, and says how many are not shared with the user', async () => {
+    await create();
+    projects.genesets.mockReturnValue(
+      of({ project_id: 8, genesets: [{ id: 21, name: 'A' }, { id: 22, name: 'B' }], withheld: 1 }),
+    );
+    component.selectedProjectId = 8;
+    component.addFromProject();
+    expect(projects.genesets).toHaveBeenCalledWith(8);
+    expect(component.genesetIdInput).toEqual(['21', '22']);
+    expect(component.handOffNote).toBe(
+      'Added 2 gene sets from "Theirs". 1 other is not shared with you, so cannot be analyzed.',
+    );
+  });
+
+  it('says when a project\'s gene sets could not be read', async () => {
+    await create();
+    projects.genesets.mockReturnValue(throwError(() => ({ status: 403, error: { detail: 'Project 8 is not shared with you.' } })));
+    component.selectedProjectId = 8;
+    component.addFromProject();
+    expect(component.loadingProject).toBe(false);
+    expect(component.handOffError).toBe('Project 8 is not shared with you.');
+  });
+
+  it('offers no projects to a signed-out user', async () => {
+    await create({}, false);
+    expect(projects.list).not.toHaveBeenCalled();
+    expect(host().querySelector('.add-from-project')).toBeNull();
+    expect(host().querySelector('.add-from-basket')).not.toBeNull();
   });
 });

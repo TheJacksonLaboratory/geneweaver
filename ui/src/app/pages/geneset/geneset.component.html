@@ -12,6 +12,7 @@
                   <!-- Replace buttons with menubar -->
                   <div class="flex align-items-center gap-2">
                     <span class="text-xl font-bold">GeneSet Information</span>
+                    <app-basket-toggle class="ml-2" [geneset]="geneset"></app-basket-toggle>
                   </div>
                 </ng-template>
                 <ng-template pTemplate="icons">
@@ -91,6 +92,15 @@
                   <span class="ml-2">Ontology Annotations</span>
                 </p-divider>
                 <app-ontology-annotations [ontology_tags]="ontologies"></app-ontology-annotations>
+              </p-panel>
+            } @else if (loadError) {
+              <!-- A failure says why, rather than leaving the skeleton up (G3-790). -->
+              <p-panel>
+                <app-empty-state icon="pi-exclamation-circle" title="This gene set could not be shown"
+                  [detail]="loadError">
+                  <p-button label="Search gene sets" icon="pi pi-search" [outlined]="true" size="small"
+                    (onClick)="router.navigate(['/search'])" />
+                </app-empty-state>
               </p-panel>
             } @else {
               <p-panel>

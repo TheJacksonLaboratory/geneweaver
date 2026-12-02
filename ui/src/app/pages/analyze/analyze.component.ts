@@ -18,6 +18,10 @@ import { TableModule } from 'primeng/table';
 /* Local Imports */
 import { environment } from '../../../environments/environment';
 import { SessionService } from '../../services/session.service';
+import { BasketGeneSet, BasketService } from '../../services/basket.service';
+import { Project, ProjectsService } from '../../services/projects.service';
+import { GenesetOption, toOption } from '../../search/geneset-options';
+import { describeHttpError } from '../../utils/http-error';
 import { AbbaResult, parseGeneList } from './visualizations/abba-models';
 import { AbbaResultComponent } from './visualizations/abba-result.component';
 import { GenesetPickerComponent } from './geneset-picker.component';
@@ -39,9 +43,12 @@ import { UpsetPlotComponent } from './visualizations/upset-plot.component';
 import { upsetModel, UpSetModel } from './visualizations/models';
 import {
   defaultOptionValues,
+  optionParameters,
   optionProblem,
   OptionValues,
+  ToolField,
   ToolOptionDefinition,
+  toOptionDefinitions,
   visibleOptions,
 } from './tool-options';
 import {
@@ -265,6 +272,21 @@ export class AnalyzeComponent implements OnInit, OnDestroy {
   /** Gene set ids as typed by the user; validated before the call. */
   genesetIdInput: string[] = [];
 
+  readonly basket = inject(BasketService);
+  private readonly projects = inject(ProjectsService);
+  /** Gene sets brought in from the basket or a project, so the picker can label them. */
+  knownGenesets: GenesetOption[] = [];
+  /** The user's projects and those shared with them, to take gene sets from (G3-796). */
+  projectOptions: { label: string; items: Project[] }[] = [];
+  projectsLoading = false;
+  private projectsRequested = false;
+  selectedProjectId?: number;
+  loadingProject = false;
+  /** What happened when gene sets were last brought in from the basket or a project. */
+  handOffNote?: string;
+  handOffError?: string;
+  private sessionChanges?: Subscription;
+
   /**
    * Which of each gene set's genes take part: every gene (the default), each gene set's
    * stored threshold, or the run's own cutoffs (`run-thresholds.ts`). Run-wide rather than a
@@ -287,9 +309,27 @@ export class AnalyzeComponent implements OnInit, OnDestroy {
     return activeFilterCount(this.searchFilters);
   }
 
-  private tool = 'upset';
+  /** None until `GET /tools` answers and a runnable tool is chosen. */
+  private tool = '';
+  /** The selected tool's form, from `GET /tools/{tool}` (G3-802). */
+  optionDefinitions: ToolOptionDefinition[] = [];
   /** The selected tool's option values, keyed by API parameter name. */
-  optionValues: OptionValues = defaultOptionValues('upset');
+  optionValues: OptionValues = {};
+  /** Each tool's form once fetched; a tool's options do not change within a visit. */
+  private readonly toolForms = new Map<string, ToolOptionDefinition[]>();
+  /**
+   * The tools whose forms are being fetched. Per tool, and cleared when each request ends
+   * whichever tool is selected by then: a single marker cleared only for the selected tool
+   * stayed set after switching away and back, disabling Run for the rest of the visit.
+   */
+  private readonly formsLoading = new Set<string>();
+  /** Why the selected tool's form could not be loaded. */
+  optionsError?: string;
+  /**
+   * Gene lists typed for one tool (emphasis genes), kept for the next that takes them:
+   * they describe the user's interest, not the tool.
+   */
+  private rememberedGenes: OptionValues = {};
 
   get selectedTool(): string {
     return this.tool;
@@ -299,8 +339,67 @@ export class AnalyzeComponent implements OnInit, OnDestroy {
   set selectedTool(value: string) {
     if (value !== this.tool) {
       this.tool = value;
-      this.optionValues = defaultOptionValues(value);
       this.abbaOptions = defaultAbbaOptions();
+      this.loadToolForm(value);
+    }
+  }
+
+  /** While the selected tool's form is being fetched. */
+  get optionsLoading(): boolean {
+    return this.formsLoading.has(this.tool);
+  }
+
+  /**
+   * Fetch a tool's form (`GET /tools/{tool}`) and show it at its defaults. ABBA's options
+   * are its own (`abba-options.ts`): it is a gene search, not a gene set tool.
+   */
+  private loadToolForm(tool: string): void {
+    this.optionsError = undefined;
+    const known = tool === 'abba' ? [] : this.toolForms.get(tool);
+    if (known) {
+      this.showToolForm(known);
+      return;
+    }
+    this.showToolForm([]);
+    if (this.formsLoading.has(tool)) {
+      return; // Already on its way: shown when it arrives, if this tool is still selected.
+    }
+    this.formsLoading.add(tool);
+    this.gwApi
+      .get<{ parameters?: ToolField[] }>(`/tools/${tool}`)
+      .pipe(renderAfter(this.changes))
+      .subscribe({
+        next: (response) => {
+          const form = toOptionDefinitions(response.object?.parameters);
+          this.toolForms.set(tool, form);
+          this.formsLoading.delete(tool);
+          if (this.tool === tool) {
+            this.showToolForm(form);
+          }
+        },
+        error: (error: HttpFailure) => {
+          // Not cached, so selecting the tool again asks again.
+          this.formsLoading.delete(tool);
+          if (this.tool === tool) {
+            this.optionsError = `The ${toolLabel(tool)} options could not be loaded. ${this.describeError(error)}`;
+          }
+        },
+      });
+  }
+
+  /** Show a form at its defaults, keeping any gene list typed for an earlier tool. */
+  private showToolForm(form: ToolOptionDefinition[]): void {
+    for (const option of this.optionDefinitions) {
+      if (option.kind === 'genes') {
+        this.rememberedGenes[option.key] = this.optionValues[option.key];
+      }
+    }
+    this.optionDefinitions = form;
+    this.optionValues = defaultOptionValues(form);
+    for (const option of form) {
+      if (option.kind === 'genes' && option.key in this.rememberedGenes) {
+        this.optionValues[option.key] = this.rememberedGenes[option.key];
+      }
     }
   }
 
@@ -450,6 +549,16 @@ export class AnalyzeComponent implements OnInit, OnDestroy {
 
   ngOnInit(): void {
     this.loadTools();
+    // `?from=basket`: "Analyze these" on the basket page (G3-790).
+    if (this.route.snapshot.queryParamMap.get('from') === 'basket') {
+      this.addFromBasket();
+    }
+    // Projects are the user's: list them once signed in.
+    this.sessionChanges = this.session.state$?.pipe(renderAfter(this.changes)).subscribe((state) => {
+      if (state?.authenticated && !this.projectsRequested) {
+        this.loadProjects();
+      }
+    });
     // `?run=<id>`: a stored run opened from My analyses.
     const run = Number(this.route.snapshot.queryParamMap.get('run'));
     if (Number.isInteger(run) && run > 0) {
@@ -458,7 +567,98 @@ export class AnalyzeComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.sessionChanges?.unsubscribe();
     this.stopPolling();
+  }
+
+  /**
+   * Add gene sets to the selection, labelled, skipping those already in it; how many were
+   * new. Gene sets come from the basket or a project (G3-790, G3-796).
+   */
+  private addGenesets(genesets: BasketGeneSet[]): number {
+    const have = new Set(this.genesetIds);
+    const fresh = genesets.filter((geneset) => !have.has(geneset.id) && !!have.add(geneset.id));
+    this.knownGenesets = [...this.knownGenesets, ...genesets.map((geneset) => toOption(geneset))];
+    if (fresh.length) {
+      this.genesetIdInput = [...this.genesetIdInput, ...fresh.map((geneset) => String(geneset.id))];
+    }
+    return fresh.length;
+  }
+
+  /** Add the basket's gene sets to the selection. */
+  addFromBasket(): void {
+    this.handOffError = undefined;
+    const added = this.addGenesets(this.basket.genesets());
+    this.handOffNote = added
+      ? `Added ${added} gene set${added === 1 ? '' : 's'} from the basket.`
+      : 'Every gene set in the basket is selected already.';
+  }
+
+  /** The user's projects and those shared with them. */
+  loadProjects(): void {
+    this.projectsRequested = true;
+    this.projectsLoading = true;
+    this.projects
+      .list()
+      .pipe(renderAfter(this.changes))
+      .subscribe({
+        next: ({ own, shared }) => {
+          this.projectOptions = [
+            { label: 'Your projects', items: own },
+            { label: 'Shared with you', items: shared },
+          ].filter((group) => group.items.length);
+          this.projectsLoading = false;
+        },
+        error: (error: HttpFailure) => {
+          this.projectsLoading = false;
+          this.handOffError = describeHttpError(error, 'list your projects');
+        },
+      });
+  }
+
+  get hasProjects(): boolean {
+    return this.projectOptions.some((group) => group.items.length);
+  }
+
+  /** Add the chosen project's gene sets -- those the user can read -- to the selection. */
+  addFromProject(): void {
+    const projectId = this.selectedProjectId;
+    const project = this.projectOptions
+      .flatMap((group) => group.items)
+      .find((candidate) => candidate.id === projectId);
+    if (!project || this.loadingProject) {
+      return;
+    }
+    this.loadingProject = true;
+    this.handOffError = undefined;
+    this.handOffNote = undefined;
+    this.projects
+      .genesets(project.id)
+      .pipe(renderAfter(this.changes))
+      .subscribe({
+        next: (result) => {
+          this.loadingProject = false;
+          const added = this.addGenesets(result.genesets);
+          const notes = [
+            added
+              ? `Added ${added} gene set${added === 1 ? '' : 's'} from "${project.name}".`
+              : result.genesets.length
+                ? `Every gene set in "${project.name}" is selected already.`
+                : `"${project.name}" has no gene sets you can read.`,
+          ];
+          if (result.withheld) {
+            notes.push(
+              `${result.withheld} other${result.withheld === 1 ? ' is' : 's are'} not shared with you, ` +
+                'so cannot be analyzed.',
+            );
+          }
+          this.handOffNote = notes.join(' ');
+        },
+        error: (error: HttpFailure) => {
+          this.loadingProject = false;
+          this.handOffError = describeHttpError(error, `read the gene sets of "${project.name}"`);
+        },
+      });
   }
 
   /** Fetch the registered tools and whether each can run. */
@@ -520,12 +720,12 @@ export class AnalyzeComponent implements OnInit, OnDestroy {
 
   /** The selected tool's options, less any its other choices hide. */
   get visibleOptions(): ToolOptionDefinition[] {
-    return visibleOptions(this.selectedTool, this.optionValues);
+    return visibleOptions(this.optionDefinitions, this.optionValues);
   }
 
   /** Why the options as entered cannot be sent, e.g. a blank or zero epsilon. */
   get optionProblem(): string | undefined {
-    return optionProblem(this.selectedTool, this.optionValues);
+    return optionProblem(this.optionDefinitions, this.optionValues);
   }
 
   /** The HTML id of an option's control; its help text is `<id>-help`. */
@@ -609,6 +809,8 @@ export class AnalyzeComponent implements OnInit, OnDestroy {
       !this.toolsLoading &&
       this.tools.length > 0 &&
       !this.selectedToolReason &&
+      !this.optionsLoading &&
+      !this.optionsError &&
       this.invalidEntries.length === 0 &&
       this.genesetIds.length >= MIN_GENESETS &&
       !this.limitViolation &&
@@ -797,20 +999,9 @@ export class AnalyzeComponent implements OnInit, OnDestroy {
     this.abbaRanAt = new Date();
   }
 
-  /**
-   * Options for the selected tool: every option shown, always sent explicitly.
-   *
-   * Sent even at their defaults, because legacy's defaults (in `tool-options.ts`) are not
-   * always the API's -- Homology is Included in legacy, for one. Hidden options are not
-   * sent: BooleanAlgebra's "at least N" means nothing outside an intersection.
-   *
-   * The definitions mirror `odestatic.tool_param` by hand. Generating the form from that
-   * table instead is roadmap A5; until then, a change there must be copied here.
-   */
+  /** Options for the selected tool, as `optionParameters` sends them, plus Triclique's groups. */
   private toolParameters(): Record<string, unknown> {
-    const parameters: Record<string, unknown> = Object.fromEntries(
-      this.visibleOptions.map((option) => [option.key, this.optionValues[option.key]]),
-    );
+    const parameters = optionParameters(this.optionDefinitions, this.optionValues);
     if (this.isTriclique) {
       parameters['group_b'] = this.tricliqueGroupB;
     }

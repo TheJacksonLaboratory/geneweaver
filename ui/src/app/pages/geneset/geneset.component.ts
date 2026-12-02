@@ -29,6 +29,9 @@ import { convertModel} from '../../utils/utils';
 import { Router } from '@angular/router';
 import { SimilarGenesetsComponent } from './similar/similar-genesets.component';
 import { renderAfter } from '../../utils/render-after';
+import { BasketToggleComponent } from '../../components/basket-toggle/basket-toggle.component';
+import { EmptyStateComponent } from '../../components/empty-state/empty-state.component';
+import { describeHttpError, HttpFailure } from '../../utils/http-error';
 
 @Component({
   selector: 'app-gene-set',
@@ -47,7 +50,9 @@ import { renderAfter } from '../../utils/render-after';
     OntologyAnnotationsComponent,
     MenuModule,
     ButtonModule,
-    SimilarGenesetsComponent
+    SimilarGenesetsComponent,
+    BasketToggleComponent,
+    EmptyStateComponent,
 ],
   templateUrl: './geneset.component.html',
   styleUrl: './geneset.component.css',
@@ -55,7 +60,7 @@ import { renderAfter } from '../../utils/render-after';
 export class GeneSetComponent implements OnInit {
   private route = inject(ActivatedRoute);
   private apiBaseServiceFactory = inject(ApiBaseServiceFactory);
-  private router = inject(Router);
+  readonly router = inject(Router);
   /** Marks the view for checking after async updates: the app runs without zone.js. */
   private readonly changes = inject(ChangeDetectorRef);
 
@@ -63,6 +68,10 @@ export class GeneSetComponent implements OnInit {
   pubmedUrl: string = environment.urls.pubmed + '/';
   genesetDetails: any;
   geneset: any;
+  /** Why the gene set could not be loaded; shown in place of the page. */
+  loadError?: string;
+  /** The gene set the route asks for now; answers for any other are dropped. */
+  private requestedId?: string;
   geneset_values: any[] = [];
   publication: any;
   has_publication = false;
@@ -119,6 +128,7 @@ export class GeneSetComponent implements OnInit {
   ngOnInit(): void {
     this.route.params.pipe(renderAfter(this.changes)).subscribe((params) => {
       const genesetId = params['id'];
+      this.showNothingFor(genesetId);
       this.fetchGenesetDetails(genesetId);
       this.fetchPublicationDetails(genesetId);
       this.fetchOntologyDetails(genesetId);
@@ -143,9 +153,30 @@ export class GeneSetComponent implements OnInit {
     }
   }
 
+  /**
+   * Forget the gene set shown before, when the route moves to another: Angular reuses this
+   * component, and the previous gene set would otherwise stay up -- and hide this one's load
+   * error, which the template shows only when there is no gene set (review on PR #48).
+   */
+  private showNothingFor(genesetId: string): void {
+    this.requestedId = genesetId;
+    this.geneset = undefined;
+    this.genesetDetails = undefined;
+    this.geneset_values = [];
+    this.loadError = undefined;
+    this.publication = null;
+    this.ontologies = [];
+    this.genesInThreshold = [];
+    this.displayGenesInThreshold = '';
+    this.configMenuItems.forEach((item) => (item.disabled = true));
+  }
+
   private fetchGenesetDetails(genesetId: string) {
     this.gwApi.get(`/genesets/${genesetId}`).pipe(renderAfter(this.changes)).subscribe({
       next: (response) => {
+        if (genesetId !== this.requestedId) {
+          return; // An earlier gene set's answer, arriving after the route moved on.
+        }
         this.genesetDetails = response.object;
         this.geneset = this.genesetDetails.geneset;
         this.geneset_values = this.genesetDetails.geneset_values;
@@ -159,9 +190,11 @@ export class GeneSetComponent implements OnInit {
           this.configMenuItems[1].disabled = false;
         }
       },
-      error: (error) => {
-        console.error('Error fetching geneset details:', error);
-        // Handle error appropriately
+      error: (error: HttpFailure) => {
+        if (genesetId !== this.requestedId) {
+          return;
+        }
+        this.loadError = describeHttpError(error, `load gene set GS${genesetId}`);
       },
     });
   }

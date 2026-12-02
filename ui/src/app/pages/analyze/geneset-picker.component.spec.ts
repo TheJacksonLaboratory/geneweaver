@@ -228,6 +228,15 @@ describe('GenesetPickerComponent', () => {
     expect(picker.selected.map((option) => option.chip)).toEqual(['GS1 · Set 1', 'GS999']);
   });
 
+  it('labels gene sets the page brought from the basket or a project (G3-790)', () => {
+    fixture.componentRef.setInput('ids', ['5', '6']);
+    picker.ngOnChanges({ ids: { currentValue: picker.ids() } as never });
+    expect(picker.selected.map((option) => option.chip)).toEqual(['GS5', 'GS6']);
+    fixture.componentRef.setInput('known', [{ id: 5, chip: 'GS5 · Basket set' }]);
+    picker.ngOnChanges({ known: { currentValue: picker.known() } as never });
+    expect(picker.selected.map((option) => option.chip)).toEqual(['GS5 · Basket set', 'GS6']);
+  });
+
   it('narrows the suggestions by the filters, and searches again when they change', () => {
     picker.search('dopamine');
     expect(requests[0].params.getAll('species')).toBeNull();

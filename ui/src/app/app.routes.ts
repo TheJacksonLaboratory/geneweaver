@@ -26,5 +26,11 @@ export const appRoutes: Routes = [
         loadComponent: () =>
             import('./pages/analyses/analyses.component').then(m => m.AnalysesComponent)
     },
+    // The basket of picked gene sets (G3-790); lazy, like the other secondary pages.
+    {
+        path: 'basket',
+        loadComponent: () =>
+            import('./pages/basket/basket.component').then(m => m.BasketComponent)
+    },
     { path: '**', redirectTo: '' }  // Handles undefined routes
 ];

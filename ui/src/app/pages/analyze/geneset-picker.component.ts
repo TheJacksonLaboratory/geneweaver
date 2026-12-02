@@ -120,6 +120,11 @@ export class GenesetPickerComponent implements OnChanges, OnDestroy {
   readonly inputId = input('genesetIds');
   readonly ariaLabel = input('Gene sets to analyze');
   readonly placeholder = input('Search by name or ID, or type IDs, e.g. 514, 515');
+  /**
+   * Gene sets the page already knows -- from the basket or a project (G3-790, G3-796) -- so
+   * their chips are labelled at once rather than showing a bare `GS` id.
+   */
+  readonly known = input<GenesetOption[]>([]);
 
   private readonly autoComplete = viewChild(AutoComplete);
 
@@ -172,9 +177,12 @@ export class GenesetPickerComponent implements OnChanges, OnDestroy {
   }
 
   ngOnChanges(changes: SimpleChanges): void {
-    if (changes['ids']) {
+    if (changes['known']) {
+      (this.known() ?? []).forEach((option) => this.source.known.set(option.id, option));
+    }
+    if (changes['ids'] || changes['known']) {
       const current = this.selected.map((option) => String(option.id));
-      if (current.join(',') !== (this.ids() ?? []).join(',')) {
+      if (changes['known'] || current.join(',') !== (this.ids() ?? []).join(',')) {
         this.selected = (this.ids() ?? []).map((id) => this.optionFor(id));
       }
     }

@@ -3,6 +3,7 @@ import { provideRouter } from '@angular/router';
 import { appRoutes } from './app.routes';
 import { provideAnimations } from '@angular/platform-browser/animations';
 import { provideHttpClient } from '@angular/common/http';
+import { MessageService } from 'primeng/api';
 import { providePrimeNG } from 'primeng/config';
 import { GeneWeaverPreset } from './theme';
 
@@ -12,6 +13,8 @@ export const appConfig: ApplicationConfig = {
     provideRouter(appRoutes),
     provideAnimations(),
     provideHttpClient(),
+    // Toasts (NotifyService, G3-790), shown by the app shell's <p-toast>.
+    MessageService,
     providePrimeNG({
       theme: {
         preset: GeneWeaverPreset,

@@ -54,6 +54,16 @@
               <strong>{{ searchField.totalRecords | number }}</strong>
               {{ searchField.totalRecords === 1 ? 'gene set' : 'gene sets' }} found
             </span>
+            <!-- The basket (G3-790): this page's results, all at once. -->
+            <p-button
+              id="addPageToBasket"
+              [label]="notInBasket.length ? 'Add page to basket (' + notInBasket.length + ')' : 'All on this page in basket'"
+              icon="pi pi-shopping-bag"
+              size="small"
+              [outlined]="true"
+              [disabled]="!notInBasket.length"
+              (onClick)="addPageToBasket()"
+            />
           </div>
           <app-gene-set-list
             [geneSets]="geneSets"
@@ -75,9 +85,8 @@
       </div>
     }
     @if (isSearchActive && !isLoading && geneSets.length === 0) {
-      <div class="font-normal text-color-secondary">
-        No gene sets match this search.
-      </div>
+      <app-empty-state icon="pi-search" title="No gene sets match this search"
+        detail="Try fewer or other words, or clear some filters."></app-empty-state>
     }
   </div>
 </div>

@@ -33,7 +33,8 @@ class PhenomeMapInput(ToolInput):
     disable_bootstrap: bool = False
     #: Apply bootstrap reduction once the displayed-node count exceeds this.
     bootstrap_node_threshold: int = 100
-    #: Gene ids to emphasize; a biclique containing any of them is flagged ``emphasize``.
+    #: Genes to emphasize, matched case-insensitively; a biclique containing any of them is
+    #: flagged ``emphasize``.
     emphasis_genes: list[str] = Field(default_factory=list)
 
 

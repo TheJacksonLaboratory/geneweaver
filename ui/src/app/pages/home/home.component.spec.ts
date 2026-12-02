@@ -10,6 +10,8 @@ import { MockService } from "ng-mocks";
 import { ApiBaseServiceFactory } from "jax-apiutils";
 import { ActivatedRoute } from "@angular/router";
 import { of } from "rxjs";
+import { BasketService } from "../../services/basket.service";
+import { MessageService } from 'primeng/api';
 
 describe('HomeComponent', () => {
   let component: HomeComponent;
@@ -53,6 +55,7 @@ describe('HomeComponent', () => {
         GeneSetListComponent,
       ],
       providers: [
+        MessageService,
         {provide: ApiBaseServiceFactory, useValue: mockApiBaseServiceFactory},
         {
           provide: ActivatedRoute,
@@ -153,6 +156,23 @@ describe('HomeComponent', () => {
       const changePage = jest.spyOn(component.searchField(), 'changePage').mockImplementation(() => undefined);
       component.onPageChange({ first: 25, rows: 25 });
       expect(changePage).toHaveBeenCalledWith({ first: 25, rows: 25 });
+    });
+  });
+
+  describe('Basket (G3-790)', () => {
+    it("adds this page's results to the basket, all at once", () => {
+      const basket = TestBed.inject(BasketService);
+      basket.clear();
+      component.geneSets = [mockGeneset, { ...mockGeneset, id: mockGeneset.id + 1 }];
+      fixture.detectChanges();
+      const button = fixture.debugElement.query(By.css('#addPageToBasket button')).nativeElement as HTMLButtonElement;
+      expect(button.textContent).toContain('Add page to basket (2)');
+      button.click();
+      fixture.detectChanges();
+      expect(basket.ids()).toEqual([mockGeneset.id, mockGeneset.id + 1]);
+      expect(button.disabled).toBe(true);
+      expect(button.textContent).toContain('All on this page in basket');
+      basket.clear();
     });
   });
 
