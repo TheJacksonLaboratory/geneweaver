@@ -65,6 +65,8 @@ describe('GenesetSearchComponent', () => {
     const help = (fixture.nativeElement as HTMLElement).querySelector('#genesetSearchHelp')?.textContent ?? '';
     expect(help).toContain('Results are always gene sets');
     expect(help).toContain('OR');
+    // G3-835: the keyword index holds every gene, not only those inside the uploader's threshold.
+    expect(help).toContain('whatever its score');
     expect(help).toContain('contain one or more genes or their homologs');
   });
 
