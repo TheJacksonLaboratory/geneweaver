@@ -1498,7 +1498,7 @@ describe('AnalyzeComponent gene sets from the basket or a project (G3-790, G3-79
     state$ = new BehaviorSubject({ loginAvailable: true, authenticated: signedIn });
     projects = {
       list: jest.fn().mockReturnValue(of({ own: [project(7, 'Mine')], shared: [project(8, 'Theirs')] })),
-      genesets: jest.fn(),
+      genesets: jest.fn().mockReturnValue(of({ project_id: 7, genesets: [{ id: 31, name: 'A' }], withheld: 0 })),
     };
     await TestBed.configureTestingModule({
       imports: [AnalyzeComponent],
@@ -1586,6 +1586,19 @@ describe('AnalyzeComponent gene sets from the basket or a project (G3-790, G3-79
     expect(component.handOffNote).toBe(
       'Added 2 gene sets from "Theirs". 1 other is not shared with you, so cannot be analyzed.',
     );
+  });
+
+  it('opens with a project\'s gene sets from "Analyze" on its page (G3-797)', async () => {
+    await create({ project: '7' });
+    expect(projects.genesets).toHaveBeenCalledWith(7);
+    expect(component.selectedProjectId).toBe(7);
+    expect(component.genesetIdInput).toEqual(['31']);
+  });
+
+  it('says when ?project= is not a project the user can open (G3-797)', async () => {
+    await create({ project: '99' });
+    expect(projects.genesets).not.toHaveBeenCalled();
+    expect(component.handOffError).toBe('Project 99 is not one of yours or shared with you.');
   });
 
   it('says when a project\'s gene sets could not be read', async () => {

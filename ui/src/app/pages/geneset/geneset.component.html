@@ -92,6 +92,13 @@
                   <span class="ml-2">Ontology Annotations</span>
                 </p-divider>
                 <app-ontology-annotations [ontology_tags]="ontologies"></app-ontology-annotations>
+                <!-- Projects and sharing (G3-797): the signed-in user's own records. -->
+                @if ((session.state$ | async)?.authenticated) {
+                  <p-divider align="left">
+                    <span class="ml-2">Projects and Sharing</span>
+                  </p-divider>
+                  <app-geneset-sharing [genesetId]="geneset.id" [genesetName]="geneset.name"></app-geneset-sharing>
+                }
               </p-panel>
             } @else if (loadError) {
               <!-- A failure says why, rather than leaving the skeleton up (G3-790). -->

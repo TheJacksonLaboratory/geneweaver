@@ -1,0 +1,110 @@
+<div class="p-3 projects-page">
+  <p-card header="Projects">
+    <p class="mt-0 text-color-secondary">
+      Your saved collections of gene sets, and those other users share with your
+      <a routerLink="/groups">groups</a>. They are the same projects as in GeneWeaver's classic pages.
+      Add gene sets from the <a routerLink="/basket">basket</a> or a gene set's page.
+    </p>
+
+    @if (session.current && !session.authenticated) {
+      <p-message severity="info" icon="pi pi-info-circle" styleClass="w-full mb-3">
+        <span class="sign-in-note">
+          Sign in to see your projects.
+          @if (session.current.loginAvailable) {
+            <a class="ml-1" [href]="session.signInUrl()">Sign in</a>
+          }
+        </span>
+      </p-message>
+    }
+
+    @if (session.authenticated) {
+      <div class="flex flex-wrap gap-2 align-items-center mb-3">
+        <label for="newProjectName" class="text-sm">New project</label>
+        <input pInputText id="newProjectName" class="w-20rem max-w-full" placeholder="Project name"
+          maxlength="255" [(ngModel)]="newProjectName" (keyup.enter)="create()" />
+        <p-button label="Create" icon="pi pi-plus" size="small" styleClass="create-project"
+          [disabled]="!canCreate" [loading]="creating" (onClick)="create()" />
+      </div>
+
+      @if (errorMessage) {
+        <p-message severity="error" icon="pi pi-times-circle" styleClass="w-full mb-3">
+          <span class="projects-error">
+            {{ errorMessage }}
+            <a href="" class="ml-1" (click)="$event.preventDefault(); load()">Try again</a>
+          </span>
+        </p-message>
+      }
+
+      <h3 class="mb-2">Your projects</h3>
+      @if (loaded && !own.length) {
+        <app-empty-state icon="pi-folder" title="You have no projects yet"
+          detail="Create one above, or save the basket as a project." />
+      } @else {
+        <p-table [value]="own" [loading]="loading" dataKey="id" styleClass="p-datatable-sm own-projects">
+          <ng-template pTemplate="header">
+            <tr>
+              <th class="w-3rem"><span class="p-hidden-accessible">Star</span></th>
+              <th>Name</th>
+              <th style="width: 9rem">Gene sets</th>
+              <th>Shared with</th>
+            </tr>
+          </ng-template>
+          <ng-template pTemplate="body" let-project>
+            <tr class="project-row" [attr.data-project-id]="project.id">
+              <td>
+                <p-button [icon]="project.starred ? 'pi pi-star-fill' : 'pi pi-star'" [text]="true" [rounded]="true"
+                  size="small" styleClass="star-toggle" [disabled]="starring.has(project.id)"
+                  [ariaLabel]="(project.starred ? 'Unstar ' : 'Star ') + project.name"
+                  (onClick)="toggleStar(project)" />
+              </td>
+              <td>
+                <a [routerLink]="['/projects', project.id]" class="font-semibold">{{ project.name }}</a>
+                @if (project.notes) {
+                  <small class="block text-color-secondary white-space-nowrap overflow-hidden text-overflow-ellipsis"
+                    style="max-width: 32rem">{{ project.notes }}</small>
+                }
+              </td>
+              <td>{{ genesetCount(project.geneset_count) }}</td>
+              <td>
+                @for (group of project.groups; track group.id) {
+                  <p-tag [value]="group.name" severity="secondary" styleClass="mr-1 mb-1" />
+                } @empty {
+                  <span class="text-color-secondary text-sm">{{ project.public ? 'Everyone' : 'Only you' }}</span>
+                }
+              </td>
+            </tr>
+          </ng-template>
+        </p-table>
+      }
+
+      <h3 class="mt-4 mb-2">Shared with you</h3>
+      @if (loaded && !shared.length) {
+        <app-empty-state icon="pi-users" title="No projects are shared with you"
+          detail="Projects other users share with a group you are in show here." />
+      } @else {
+        <p-table [value]="shared" [loading]="loading" dataKey="id" styleClass="p-datatable-sm shared-projects">
+          <ng-template pTemplate="header">
+            <tr>
+              <th>Name</th>
+              <th style="width: 12rem">Owner</th>
+              <th style="width: 9rem">Gene sets</th>
+              <th>Through your groups</th>
+            </tr>
+          </ng-template>
+          <ng-template pTemplate="body" let-project>
+            <tr class="project-row" [attr.data-project-id]="project.id">
+              <td><a [routerLink]="['/projects', project.id]" class="font-semibold">{{ project.name }}</a></td>
+              <td>{{ project.owner_name }}</td>
+              <td>{{ genesetCount(project.geneset_count) }}</td>
+              <td>
+                @for (group of project.groups; track group.id) {
+                  <p-tag [value]="group.name" severity="secondary" styleClass="mr-1 mb-1" />
+                }
+              </td>
+            </tr>
+          </ng-template>
+        </p-table>
+      }
+    }
+  </p-card>
+</div>

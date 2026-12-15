@@ -282,6 +282,8 @@ export class AnalyzeComponent implements OnInit, OnDestroy {
   private projectsRequested = false;
   selectedProjectId?: number;
   loadingProject = false;
+  /** `?project=<id>`: "Analyze" on a project's page (G3-797), added once projects are listed. */
+  private pendingProjectId?: number;
   /** What happened when gene sets were last brought in from the basket or a project. */
   handOffNote?: string;
   handOffError?: string;
@@ -553,6 +555,11 @@ export class AnalyzeComponent implements OnInit, OnDestroy {
     if (this.route.snapshot.queryParamMap.get('from') === 'basket') {
       this.addFromBasket();
     }
+    // `?project=<id>`: "Analyze" on a project's page (G3-797).
+    const project = Number(this.route.snapshot.queryParamMap.get('project'));
+    if (Number.isInteger(project) && project > 0) {
+      this.pendingProjectId = project;
+    }
     // Projects are the user's: list them once signed in.
     this.sessionChanges = this.session.state$?.pipe(renderAfter(this.changes)).subscribe((state) => {
       if (state?.authenticated && !this.projectsRequested) {
@@ -608,12 +615,28 @@ export class AnalyzeComponent implements OnInit, OnDestroy {
             { label: 'Shared with you', items: shared },
           ].filter((group) => group.items.length);
           this.projectsLoading = false;
+          this.addPendingProject();
         },
         error: (error: HttpFailure) => {
           this.projectsLoading = false;
           this.handOffError = describeHttpError(error, 'list your projects');
         },
       });
+  }
+
+  /** Bring in the project `?project=` named, if it is one of the listed projects. */
+  private addPendingProject(): void {
+    const projectId = this.pendingProjectId;
+    this.pendingProjectId = undefined;
+    if (projectId === undefined) {
+      return;
+    }
+    if (!this.projectOptions.some((group) => group.items.some((project) => project.id === projectId))) {
+      this.handOffError = `Project ${projectId} is not one of yours or shared with you.`;
+      return;
+    }
+    this.selectedProjectId = projectId;
+    this.addFromProject();
   }
 
   get hasProjects(): boolean {

@@ -11,6 +11,7 @@ export interface Project {
   id: number;
   name: string;
   notes: string;
+  created?: string | null;
   starred: boolean;
   owner_id: number;
   owner_name: string;
@@ -32,6 +33,14 @@ export interface AddedGenesets {
   added: number[];
   already_in_project: number[];
 }
+
+export interface RemovedGenesets {
+  project_id: number;
+  removed: number[];
+}
+
+/** The fields `PATCH /projects/{id}` changes; those left out keep their value. */
+export type ProjectChanges = Partial<Pick<Project, 'name' | 'notes' | 'starred'>>;
 
 /**
  * The signed-in user's projects (G3-796): legacy's saved collections of gene sets, the same
@@ -56,6 +65,22 @@ export class ProjectsService {
     return this.api.get<Project[]>('/projects').pipe(map((response) => response.object ?? []));
   }
 
+  get(projectId: number): Observable<Project> {
+    return this.api.get<Project>(`/projects/${projectId}`).pipe(map((response) => response.object as Project));
+  }
+
+  /** Rename, re-note or (un)star a project: its owner or a GeneWeaver admin. */
+  update(projectId: number, changes: ProjectChanges): Observable<Project> {
+    return this.api
+      .patch<Project>(`/projects/${projectId}`, changes)
+      .pipe(map((response) => response.object as Project));
+  }
+
+  /** Delete a project; its gene sets are kept. */
+  delete(projectId: number): Observable<void> {
+    return this.api.delete<unknown>(`/projects/${projectId}`).pipe(map(() => undefined));
+  }
+
   genesets(projectId: number): Observable<ProjectGenesets> {
     return this.api
       .get<ProjectGenesets>(`/projects/${projectId}/genesets`)
@@ -72,5 +97,20 @@ export class ProjectsService {
     return this.api
       .post<AddedGenesets>(`/projects/${projectId}/genesets`, { geneset_ids: genesetIds })
       .pipe(map((response) => response.object as AddedGenesets));
+  }
+
+  /** Take gene sets out of a project, not delete them. */
+  removeGenesets(projectId: number, genesetIds: number[]): Observable<RemovedGenesets> {
+    const query = genesetIds.map((id) => `geneset_ids=${encodeURIComponent(id)}`).join('&');
+    return this.api
+      .delete<RemovedGenesets>(`/projects/${projectId}/genesets?${query}`)
+      .pipe(map((response) => response.object as RemovedGenesets));
+  }
+
+  /** Share the project with exactly these groups of the owner's; `[]` makes it private. */
+  share(projectId: number, groupIds: number[]): Observable<Project> {
+    return this.api
+      .put<Project>(`/projects/${projectId}/groups`, { group_ids: groupIds })
+      .pipe(map((response) => response.object as Project));
   }
 }

@@ -1,4 +1,5 @@
 import { Component, OnInit, inject, ChangeDetectorRef } from '@angular/core';
+import { AsyncPipe } from '@angular/common';
 
 import { ActivatedRoute } from '@angular/router';
 import { ApiBaseService, ApiBaseServiceFactory } from 'jax-apiutils';
@@ -28,6 +29,8 @@ import { GeneValueDownload } from '../../models/gene-value';
 import { convertModel} from '../../utils/utils';
 import { Router } from '@angular/router';
 import { SimilarGenesetsComponent } from './similar/similar-genesets.component';
+import { GenesetSharingComponent } from './sharing/geneset-sharing.component';
+import { SessionService } from '../../services/session.service';
 import { renderAfter } from '../../utils/render-after';
 import { BasketToggleComponent } from '../../components/basket-toggle/basket-toggle.component';
 import { EmptyStateComponent } from '../../components/empty-state/empty-state.component';
@@ -51,6 +54,8 @@ import { describeHttpError, HttpFailure } from '../../utils/http-error';
     MenuModule,
     ButtonModule,
     SimilarGenesetsComponent,
+    GenesetSharingComponent,
+    AsyncPipe,
     BasketToggleComponent,
     EmptyStateComponent,
 ],
@@ -61,6 +66,7 @@ export class GeneSetComponent implements OnInit {
   private route = inject(ActivatedRoute);
   private apiBaseServiceFactory = inject(ApiBaseServiceFactory);
   readonly router = inject(Router);
+  readonly session = inject(SessionService);
   /** Marks the view for checking after async updates: the app runs without zone.js. */
   private readonly changes = inject(ChangeDetectorRef);
 

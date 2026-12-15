@@ -32,5 +32,26 @@ export const appRoutes: Routes = [
         loadComponent: () =>
             import('./pages/basket/basket.component').then(m => m.BasketComponent)
     },
+    // Projects and groups (G3-797): the signed-in user's own records; lazy, like the basket.
+    {
+        path: 'projects',
+        loadComponent: () =>
+            import('./pages/projects/projects.component').then(m => m.ProjectsComponent)
+    },
+    {
+        path: 'projects/:id',
+        loadComponent: () =>
+            import('./pages/projects/project.component').then(m => m.ProjectComponent)
+    },
+    {
+        path: 'groups',
+        loadComponent: () =>
+            import('./pages/groups/groups.component').then(m => m.GroupsComponent)
+    },
+    {
+        path: 'groups/:id',
+        loadComponent: () =>
+            import('./pages/groups/group.component').then(m => m.GroupComponent)
+    },
     { path: '**', redirectTo: '' }  // Handles undefined routes
 ];

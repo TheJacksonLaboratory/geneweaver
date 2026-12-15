@@ -1,0 +1,94 @@
+<div class="p-3 groups-page">
+  <p-card header="Groups">
+    <p class="mt-0 text-color-secondary">
+      Groups share <a routerLink="/projects">projects</a> and gene sets among their members.
+      They are the same groups as in GeneWeaver's classic pages.
+    </p>
+
+    @if (session.current && !session.authenticated) {
+      <p-message severity="info" icon="pi pi-info-circle" styleClass="w-full mb-3">
+        <span class="sign-in-note">
+          Sign in to see your groups.
+          @if (session.current.loginAvailable) {
+            <a class="ml-1" [href]="session.signInUrl()">Sign in</a>
+          }
+        </span>
+      </p-message>
+    }
+
+    @if (session.authenticated) {
+      <div class="flex flex-wrap gap-2 align-items-center mb-3">
+        <label for="newGroupName" class="text-sm">New group</label>
+        <input pInputText id="newGroupName" class="w-20rem max-w-full" placeholder="Group name" maxlength="255"
+          [(ngModel)]="newGroupName" (keyup.enter)="create()" />
+        <p-checkbox inputId="newGroupPrivate" [binary]="true" [(ngModel)]="newGroupPrivate" />
+        <label for="newGroupPrivate" class="text-sm">Private (members are added by its admins)</label>
+        <p-button label="Create" icon="pi pi-plus" size="small" styleClass="create-group"
+          [disabled]="!canCreate" [loading]="creating" (onClick)="create()" />
+      </div>
+
+      @if (errorMessage) {
+        <p-message severity="error" icon="pi pi-times-circle" styleClass="w-full mb-3">
+          <span class="groups-error">
+            {{ errorMessage }}
+            <a href="" class="ml-1" (click)="$event.preventDefault(); load()">Try again</a>
+          </span>
+        </p-message>
+      }
+
+      <h3 class="mb-2">Your groups</h3>
+      @if (loaded && !mine.length) {
+        <app-empty-state icon="pi-users" title="You are in no groups"
+          detail="Create one above, or join a public group below." />
+      } @else {
+        <p-table [value]="mine" [loading]="loading" dataKey="id" styleClass="p-datatable-sm my-groups">
+          <ng-template pTemplate="header">
+            <tr>
+              <th>Name</th>
+              <th style="width: 9rem">Your role</th>
+              <th style="width: 9rem">Members</th>
+              <th style="width: 8rem">Visibility</th>
+            </tr>
+          </ng-template>
+          <ng-template pTemplate="body" let-group>
+            <tr class="group-row" [attr.data-group-id]="group.id">
+              <td><a [routerLink]="['/groups', group.id]" class="font-semibold">{{ group.name }}</a></td>
+              <td>
+                <p-tag [value]="group.role === 'admin' ? 'Admin' : 'Member'"
+                  [severity]="group.role === 'admin' ? 'info' : 'secondary'" />
+              </td>
+              <td>{{ memberCount(group.member_count) }}</td>
+              <td>{{ group.private ? 'Private' : 'Public' }}</td>
+            </tr>
+          </ng-template>
+        </p-table>
+      }
+
+      <h3 class="mt-4 mb-2">Public groups you can join</h3>
+      @if (loaded && !publicGroups.length) {
+        <app-empty-state icon="pi-globe" title="No public groups to join" />
+      } @else {
+        <p-table [value]="publicGroups" [loading]="loading" dataKey="id" styleClass="p-datatable-sm public-groups"
+          [paginator]="publicGroups.length > 25" [rows]="25">
+          <ng-template pTemplate="header">
+            <tr>
+              <th>Name</th>
+              <th style="width: 9rem">Members</th>
+              <th style="width: 8rem"><span class="p-hidden-accessible">Join</span></th>
+            </tr>
+          </ng-template>
+          <ng-template pTemplate="body" let-group>
+            <tr class="public-group-row" [attr.data-group-id]="group.id">
+              <td>{{ group.name }}</td>
+              <td>{{ memberCount(group.member_count) }}</td>
+              <td>
+                <p-button label="Join" icon="pi pi-sign-in" [outlined]="true" size="small" styleClass="join-group"
+                  [loading]="joining.has(group.id)" (onClick)="join(group)" />
+              </td>
+            </tr>
+          </ng-template>
+        </p-table>
+      }
+    }
+  </p-card>
+</div>
