@@ -63,7 +63,7 @@ def get_group(
     cursor: deps.CursorDep,
     user: UserInternal | None = Security(deps.optional_full_user),
 ) -> Response:
-    """A group you belong to, with its members; 403 if you are not in it."""
+    """A group you belong to, with its members (`is_you` marks yours); 403 if not in it."""
     return Response(
         object=refuse_on_access_error(lambda: group_service.get_group(cursor, user, group_id))
     )

@@ -30,6 +30,9 @@ def _present(cursor: Cursor, geneset: dict, uid: int, owner_view: bool) -> dict:
         "geneset_id": geneset["gs_id"],
         "public": access.is_public(geneset["gs_groups"]),
         "groups": [{"id": grp, "name": names[grp]} for grp in groups if grp in visible],
+        # Whether the caller may change the sharing (owner or admin), so a page offers it
+        # only to them: `require_geneset_sharer`'s rule.
+        "can_share": owner_view,
     }
 
 

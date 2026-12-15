@@ -99,7 +99,11 @@ def get_group(cursor: Cursor, user: User | None, group_id: int) -> dict:
         {"grp": group_id},
     )
     group = _summary(cursor.fetchone(), None if role == "site_admin" else role)
-    group["members"] = _members(cursor, group_id)
+    # `is_you` marks the caller's own row, so a page can offer "Leave" there and not
+    # "Remove", without knowing the caller's GeneWeaver id.
+    group["members"] = [
+        {**member, "is_you": member["id"] == uid} for member in _members(cursor, group_id)
+    ]
     return group
 
 

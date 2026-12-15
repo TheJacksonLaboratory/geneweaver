@@ -434,7 +434,8 @@ def get_geneset_sharing(
     """Whom a gene set is shared with (G3-796): `public`, and the `groups`.
 
     Its owner (or a GeneWeaver admin) sees every group; anyone else who can read it sees the
-    groups of theirs it is shared through. 403 if you cannot read it.
+    groups of theirs it is shared through. `can_share` says whether you may change it.
+    403 if you cannot read it.
     """
     return Response(
         object=refuse_on_access_error(

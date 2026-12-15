@@ -563,7 +563,15 @@ def test_a_reader_sees_only_their_groups_a_gene_set_is_shared_through():
         "geneset_id": GENESET,
         "public": False,
         "groups": [{"id": 8, "name": "Core"}],
+        "can_share": False,
     }
+
+
+def test_the_owner_and_an_admin_are_told_they_may_change_the_sharing():
+    """The owner and an admin are told they may change the sharing; a reader is not."""
+    for caller, expected in ((OWNER, True), (ADMIN, True), (OTHER, False)):
+        cursor = FakeCursor(geneset_rules(gs_groups="7", member_of={OTHER: {7}}))
+        assert geneset_sharing.get_sharing(cursor, user(caller), GENESET)["can_share"] is expected
 
 
 def test_removing_gene_sets_from_a_project_reports_those_removed():
@@ -620,6 +628,18 @@ def test_an_admin_reads_any_group_without_a_role_in_it():
     group = groups.get_group(cursor, user(ADMIN), GROUP)
     assert group["role"] is None
     assert cursor.statements("JOIN production.usr u ON u.usr_id = u2g.usr_id")
+
+
+def test_a_group_marks_the_callers_own_member_row():
+    """A group marks the caller's own member row, so the page offers Leave there."""
+    rules = group_rules(roles={OWNER: 1, OTHER: 0})
+    members = [
+        {"id": OWNER, "email": "o@x", "name": "Owner", "admin": True},
+        {"id": OTHER, "email": "t@x", "name": "Other", "admin": False},
+    ]
+    rules.insert(0, ("JOIN production.usr u ON u.usr_id = u2g.usr_id", members))
+    group = groups.get_group(FakeCursor(rules), user(OTHER), GROUP)
+    assert [(m["id"], m["is_you"]) for m in group["members"]] == [(OWNER, False), (OTHER, True)]
 
 
 # --- concurrent changes (review on PR #48) ----------------------------------------------
