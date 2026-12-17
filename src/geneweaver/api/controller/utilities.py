@@ -1,8 +1,15 @@
 """Utilities for FastAPI Controller."""
 
+from collections.abc import Callable
+from typing import TypeVar
+
 from fastapi import HTTPException
 
+from geneweaver.api.services import access
+
 from . import message as api_message
+
+T = TypeVar("T")
 
 EXCEPTION_MAP = {
     api_message.ACCESS_FORBIDDEN: HTTPException(
@@ -30,3 +37,11 @@ def raise_http_error(response: dict) -> None:
             raise EXCEPTION_MAP[response.get("message")]
         except KeyError:
             raise HTTPException(status_code=500, detail=api_message.UNEXPECTED_ERROR) from None
+
+
+def refuse_on_access_error(action: Callable[[], T]) -> T:
+    """Run a service call, answering its `access.AccessError` with that error's HTTP status."""
+    try:
+        return action()
+    except access.AccessError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error

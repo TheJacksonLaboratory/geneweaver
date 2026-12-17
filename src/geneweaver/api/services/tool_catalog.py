@@ -12,7 +12,7 @@ silently; options legacy itself hid (``tp_visible = false``) are left out.
 """
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from geneweaver.db import tool as db_tool
@@ -50,18 +50,52 @@ UNLISTED_TOOLS: dict[str, tuple[str, str]] = {
 
 @dataclass(frozen=True)
 class ParameterSpec:
-    """The v3 parameter a legacy option sets, and how its values convert.
+    """The v3 parameter a legacy option sets, how its values convert, and how v3 shows it.
+
+    Legacy's own text is often unfit for a form: the label is the ``tp_name`` suffix
+    (``minPts``, ``SupressDisconnected``) and the description repeats it (``Epsilon``). So
+    the label and help text v3 shows are set here; legacy's description is kept beside them.
 
     :param kind: ``flag`` (Included/Enabled/On/True -> true), ``integer``, ``number``,
         ``lower`` (a lowercased choice), or ``degree`` (an integer or ``"auto"``).
+    :param widget: How v3 draws it, where that differs from legacy's ``tp_seltype``.
+    :param minimum: The smallest value a number field takes.
+    :param choices: ``(value, label)`` pairs replacing legacy's list where that list is a
+        placeholder: MinDegree's ``["1"]`` stands for "Auto or a number".
+    :param choice_labels: Labels replacing legacy's own for some values.
     """
 
     key: str
     kind: str
+    label: str | None = None
+    description: str | None = None
+    widget: str | None = None
+    minimum: int | None = None
+    choices: tuple[tuple[Any, str], ...] | None = None
+    choice_labels: dict[Any, str] = field(default_factory=dict)
+
+
+HOMOLOGY_HELP = (
+    "Included treats orthologous genes from different species as the same gene, so gene sets "
+    "from different species can overlap."
+)
+PAIRWISE_DELETION_HELP = (
+    "For two gene sets measured on different microarray platforms, count only the genes both "
+    "platforms measure. No effect on gene sets of gene identifiers."
+)
 
 
 def _homology(classname: str) -> tuple[str, ParameterSpec]:
-    return f"{classname}_Homology", ParameterSpec("include_homology", "flag")
+    # A radio pair rather than legacy's select: two choices read better side by side.
+    return f"{classname}_Homology", ParameterSpec(
+        "include_homology", "flag", "Homology", HOMOLOGY_HELP, widget="radio"
+    )
+
+
+def _pairwise_deletion(classname: str) -> tuple[str, ParameterSpec]:
+    return f"{classname}_PairwiseDeletion", ParameterSpec(
+        "pairwise_deletion", "flag", "Pairwise deletion", PAIRWISE_DELETION_HELP
+    )
 
 
 #: Legacy ``tp_name`` -> the v3 parameter it sets.
@@ -80,69 +114,224 @@ PARAMETERS: dict[str, ParameterSpec] = dict(
                 "TricliqueViewer",
             )
         ),
-        ("BooleanAlgebra_Relation", ParameterSpec("relation", "lower")),
-        ("DBSCAN_epsilon", ParameterSpec("epsilon", "integer")),
-        ("DBSCAN_minPts", ParameterSpec("min_points", "integer")),
-        ("GeneSetViewer_MinDegree", ParameterSpec("min_degree", "degree")),
-        ("GeneSetViewer_SupressDisconnected", ParameterSpec("suppress_disconnected", "flag")),
-        ("HyperGeometric_PairwiseDeletion", ParameterSpec("pairwise_deletion", "flag")),
-        ("JaccardClustering_Method", ParameterSpec("method", "lower")),
-        ("JaccardSimilarity_PairwiseDeletion", ParameterSpec("pairwise_deletion", "flag")),
-        ("JaccardSimilarity_p-Value", ParameterSpec("p_value_threshold", "number")),
-        ("MSET_NumberofTrials", ParameterSpec("number_of_samples", "integer")),
-        ("PhenomeMap_DisableBootstrap", ParameterSpec("disable_bootstrap", "flag")),
-        ("PhenomeMap_MaxLevel", ParameterSpec("max_level", "integer")),
-        ("PhenomeMap_MinGenes", ParameterSpec("min_genes", "integer")),
-        ("PhenomeMap_UseFDR", ParameterSpec("use_fdr", "flag")),
-        ("PhenomeMap_p-Value", ParameterSpec("p_value_threshold", "number")),
+        _pairwise_deletion("HyperGeometric"),
+        _pairwise_deletion("JaccardSimilarity"),
+        (
+            "BooleanAlgebra_Relation",
+            ParameterSpec(
+                "relation",
+                "lower",
+                "Relation",
+                "Which of the gene sets' genes to report.",
+                # Legacy's "Except" is the genes in exactly one of the gene sets.
+                choice_labels={"except": "Symmetric difference"},
+            ),
+        ),
+        (
+            "DBSCAN_epsilon",
+            ParameterSpec(
+                "epsilon",
+                "integer",
+                "Epsilon",
+                "How many gene-set links apart two genes may be and still count as neighbours.",
+                minimum=1,
+            ),
+        ),
+        (
+            "DBSCAN_minPts",
+            ParameterSpec(
+                "min_points",
+                "integer",
+                "Minimum points",
+                "How many neighbours a gene needs to start a cluster.",
+                minimum=1,
+            ),
+        ),
+        (
+            "GeneSetViewer_MinDegree",
+            ParameterSpec(
+                "min_degree",
+                "degree",
+                "Minimum degree",
+                "Draw only genes in at least this many of the gene sets. Auto picks a cut as "
+                "legacy did.",
+                widget="select",
+                choices=(("auto", "Auto"), *((n, str(n)) for n in range(1, 11))),
+            ),
+        ),
+        (
+            "GeneSetViewer_SupressDisconnected",
+            ParameterSpec(
+                "suppress_disconnected",
+                "flag",
+                "Hide disconnected gene sets",
+                "Leave out gene sets none of whose genes reach the minimum degree.",
+                widget="checkbox",
+            ),
+        ),
+        (
+            "JaccardClustering_Method",
+            ParameterSpec(
+                "method",
+                "lower",
+                "Method",
+                "How the distance between two clusters is measured when deciding which to merge.",
+            ),
+        ),
+        (
+            "JaccardSimilarity_p-Value",
+            ParameterSpec(
+                "p_value_threshold",
+                "number",
+                "p-value threshold",
+                "Pairs with a p-value above this are shown as not significant. It only shades "
+                "and flags results; no pair is removed.",
+            ),
+        ),
+        (
+            "MSET_NumberofTrials",
+            ParameterSpec(
+                "number_of_samples",
+                "integer",
+                "Number of trials",
+                "Random samples drawn to estimate the p-value. More trials take longer.",
+            ),
+        ),
+        (
+            "PhenomeMap_DisableBootstrap",
+            ParameterSpec(
+                "disable_bootstrap",
+                "flag",
+                "Disable bootstrap",
+                "Skip the bootstrap reduction that otherwise runs on graphs of over 100 nodes.",
+            ),
+        ),
+        (
+            "PhenomeMap_MaxLevel",
+            ParameterSpec(
+                "max_level",
+                "integer",
+                "Maximum level",
+                "Cut the graph below the first level wider than this; 0 keeps every level.",
+            ),
+        ),
+        (
+            "PhenomeMap_MinGenes",
+            ParameterSpec(
+                "min_genes", "integer", "Minimum genes", "The fewest genes a node may hold."
+            ),
+        ),
+        (
+            "PhenomeMap_UseFDR",
+            ParameterSpec(
+                "use_fdr",
+                "flag",
+                "Use FDR",
+                "Derive the link threshold with a Benjamini-Hochberg false discovery rate "
+                "correction.",
+            ),
+        ),
+        (
+            "PhenomeMap_p-Value",
+            ParameterSpec(
+                "p_value_threshold",
+                "number",
+                "p-value threshold",
+                "Keep only the links scoring at or below this; 1.0 keeps them all.",
+            ),
+        ),
     ]
 )
 
 #: Visible legacy options v3 does not offer, and why.
 UNSUPPORTED: dict[str, str] = {
     "PhenomeMap_MaxInNode": "How many symbols a node shows is the page's choice, not the tool's.",
-    "PhenomeMap_HideUnEmphasized": "Emphasis genes are not supported in v3 yet.",
+    "PhenomeMap_HideUnEmphasized": (
+        "Nodes holding an emphasis gene are highlighted; the others are not hidden."
+    ),
     "PhenomeMap_Permutations": "The permutation test (an add-on in legacy) is not ported.",
     "PhenomeMap_PermutationTimeLimit": "The permutation test (an add-on in legacy) is not ported.",
     "TricliqueViewer_Methods": "v3's Triclique uses exact gene overlap only.",
 }
 
+
+def _v3_field(
+    key: str,
+    label: str,
+    description: str,
+    type_: str,
+    widget: str,
+    default: Any,
+    choices: tuple[tuple[Any, str], ...] = (),
+    minimum: int | None = None,
+    shown_when: dict[str, list[Any]] | None = None,
+) -> dict[str, Any]:
+    """A form field with no `tool_param` row behind it, in the shape `parameter` returns."""
+    return {
+        "key": key,
+        "label": label,
+        "description": description,
+        "type": type_,
+        "widget": widget,
+        "default": default,
+        "options": [value for value, _ in choices],
+        "choices": [{"value": value, "label": text} for value, text in choices],
+        "minimum": minimum,
+        "shown_when": shown_when,
+        "legacy_name": None,
+        "legacy_description": None,
+    }
+
+
+#: Legacy kept a saved list per user (its Emphasis page, `usr2gene`) and applied it to every
+#: run; v3 takes the genes with the run, so a run records what it highlighted.
+EMPHASIS_GENES = _v3_field(
+    "emphasis_genes",
+    "Emphasis genes",
+    "Gene symbols to highlight in the result, separated by spaces or commas.",
+    "array",
+    "genes",
+    [],
+)
+
 #: Options v3 adds that legacy's table has no row for.
 V3_PARAMETERS: dict[str, list[dict[str, Any]]] = {
     "upset": [
-        {
-            "key": "include_homology",
-            "label": "Homology",
-            "description": "Collapse homologous genes across species.",
-            "type": "boolean",
-            "widget": "radio",
-            "default": False,
-            "options": [True, False],
-            "legacy_name": None,
-        },
-        {
-            "key": "include_zeros",
-            "label": "Include empty combinations",
-            "description": "Also list the combinations no gene belongs to.",
-            "type": "boolean",
-            "widget": "checkbox",
-            "default": False,
-            "options": [],
-            "legacy_name": None,
-        },
+        # The form's default is legacy's, Included, as for every other tool. `POST
+        # /tools/upset` still defaults to False when the option is left out.
+        _v3_field(
+            "include_homology",
+            "Homology",
+            HOMOLOGY_HELP,
+            "boolean",
+            "radio",
+            True,
+            ((True, "Included"), (False, "Excluded")),
+        ),
+        _v3_field(
+            "include_zeros",
+            "Include empty combinations",
+            "Also list the combinations no gene belongs to (legacy: zero-size intersections).",
+            "boolean",
+            "checkbox",
+            False,
+        ),
     ],
     "boolean_algebra": [
-        {
-            "key": "at_least",
-            "label": "In at least N gene sets",
-            "description": "For an intersection: the genes found in at least this many gene sets.",
-            "type": "integer",
-            "widget": "number",
-            "default": 2,
-            "options": [],
-            "legacy_name": None,
-        }
+        _v3_field(
+            "at_least",
+            "In at least N gene sets",
+            "Report the genes found in at least this many of the gene sets.",
+            "integer",
+            "number",
+            2,
+            minimum=1,
+            # Meaningless outside an intersection, so neither shown nor sent there.
+            shown_when={"relation": ["intersection"]},
+        )
     ],
+    "geneset_graph": [EMPHASIS_GENES],
+    "phenome_map": [EMPHASIS_GENES],
 }
 
 _TRUE = {"true", "1", "yes", "on", "included", "enabled"}
@@ -188,33 +377,51 @@ def _widget(seltype: object, kind: str, options: list[Any]) -> str:
     return "checkbox" if text in ("checkbox", "chechbox") else text
 
 
+_NUMERIC = ("integer", "number", "degree")
+
+
 def parameter(row: dict[str, Any]) -> dict[str, Any] | None:
-    """One `tool_param` row as a v3 form field, or None if v3 does not offer it."""
+    """One `tool_param` row as a v3 form field, or None if v3 does not offer it.
+
+    Each choice keeps legacy's own text as its label ("Included", "0.10", "Ward") beside the
+    value v3 takes (``true``, ``0.1``, ``"ward"``), so a form shows what legacy showed and
+    sends what v3 reads.
+    """
     spec = PARAMETERS.get(row["tp_name"])
     if spec is None:
         return None
-    options = [convert(spec.kind, option) for option in _options(row.get("tp_options"))]
-    if spec.kind in ("integer", "number", "degree") and len(options) <= 1:
+    choices = [(convert(spec.kind, raw), str(raw)) for raw in _options(row.get("tp_options"))]
+    if spec.kind in _NUMERIC and len(choices) <= 1:
         # A one-entry list is legacy's placeholder (DBSCAN's ["1"]), not a choice.
-        options = []
+        choices = []
+    if spec.choices is not None:
+        choices = list(spec.choices)
+    options = [value for value, _ in choices]
     default = convert(spec.kind, row.get("tp_default"))
     if options and default not in options:
         if spec.kind in ("integer", "number") and isinstance(default, int | float):
             # A real default legacy's list leaves out (Jaccard's p-value 1.0): offer it too.
+            choices = [(default, str(default)), *choices]
             options = [default, *options]
         else:
             # Not a value at all (BooleanAlgebra's default is "False"): legacy showed the first.
             default = options[0]
-    label = row["tp_name"].split("_", 1)[-1]
     return {
         "key": spec.key,
-        "label": label,
-        "description": row.get("tp_description"),
+        "label": spec.label or row["tp_name"].split("_", 1)[-1],
+        "description": spec.description or row.get("tp_description"),
         "type": _TYPES.get(spec.kind, "integer"),
-        "widget": _widget(row.get("tp_seltype"), spec.kind, options),
+        "widget": spec.widget or _widget(row.get("tp_seltype"), spec.kind, options),
         "default": default,
         "options": options,
+        "choices": [
+            {"value": value, "label": spec.choice_labels.get(value, text)}
+            for value, text in choices
+        ],
+        "minimum": spec.minimum,
+        "shown_when": None,
         "legacy_name": row["tp_name"],
+        "legacy_description": row.get("tp_description"),
     }
 
 
@@ -261,7 +468,9 @@ def catalogue(cursor: Cursor) -> dict[str, dict[str, Any]]:
 def describe(cursor: Cursor, name: str) -> dict[str, Any]:
     """One tool, with the form fields it takes.
 
-    ``parameters`` are its options as v3 takes them; ``unsupported_legacy_parameters`` the
+    ``parameters`` are its options as v3 takes them, each with the label, help text, choices,
+    widget and bounds a form needs, and ``shown_when`` -- the other option values it is shown
+    (and sent) for, or null for always; ``unsupported_legacy_parameters`` the
     legacy options it does not offer, with why; ``thresholds`` the JSON Schema of the run
     threshold options every tool accepts in ``parameters``.
 
@@ -274,10 +483,14 @@ def describe(cursor: Cursor, name: str) -> dict[str, Any]:
     row = _tool_row(db_tool.get_tools(cursor), classname)
     params = db_tool.get_tool_params(cursor, classname) if classname else []
     visible = [p for p in params if p.get("tp_visible") is not False]
+    fields = [form_field for p in visible if (form_field := parameter(p))]
+    fields += V3_PARAMETERS.get(name, [])
     return {
         **_summary(name, state, row),
-        "parameters": [field for p in visible if (field := parameter(p))]
-        + V3_PARAMETERS.get(name, []),
+        # Homology first, as legacy's forms put it; the rest in the table's order.
+        "parameters": sorted(
+            fields, key=lambda form_field: form_field["key"] != "include_homology"
+        ),
         "unsupported_legacy_parameters": [
             {
                 "legacy_name": p["tp_name"],

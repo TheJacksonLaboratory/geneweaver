@@ -1,0 +1,177 @@
+<div class="p-3 project-page">
+  <p-card>
+    <p class="mt-0 mb-3 text-sm"><a routerLink="/projects"><i class="pi pi-arrow-left text-xs" aria-hidden="true"></i> Projects</a></p>
+
+    @if (session.current && !session.authenticated) {
+      <p-message severity="info" icon="pi pi-info-circle" styleClass="w-full mb-3">
+        <span class="sign-in-note">
+          Sign in to open this project.
+          @if (session.current.loginAvailable) {
+            <a class="ml-1" [href]="session.signInUrl()">Sign in</a>
+          }
+        </span>
+      </p-message>
+    }
+
+    @if (errorMessage) {
+      <app-empty-state icon="pi-exclamation-circle" title="This project could not be shown" [detail]="errorMessage">
+        <p-button label="Your projects" icon="pi pi-folder" [outlined]="true" size="small" routerLink="/projects" />
+      </app-empty-state>
+    }
+
+    @if (project) {
+      <!-- Name, notes, owner and star -->
+      @if (editing) {
+        <div class="flex flex-column gap-2 mb-3 edit-form">
+          <label for="projectName" class="text-sm">Name</label>
+          <input pInputText id="projectName" maxlength="255" [(ngModel)]="editName" (keyup.enter)="saveEdit()" />
+          <label for="projectNotes" class="text-sm">Notes</label>
+          <textarea pTextarea id="projectNotes" rows="3" [(ngModel)]="editNotes"></textarea>
+          <div class="flex gap-2">
+            <p-button label="Save" icon="pi pi-check" size="small" styleClass="save-edit"
+              [disabled]="!canSaveEdit" [loading]="busy" (onClick)="saveEdit()" />
+            <p-button label="Cancel" [text]="true" size="small" (onClick)="editing = false" />
+          </div>
+        </div>
+      } @else {
+        <div class="flex align-items-start gap-2 mb-2">
+          @if (isOwner) {
+            <p-button [icon]="project.starred ? 'pi pi-star-fill' : 'pi pi-star'" [text]="true" [rounded]="true"
+              styleClass="star-toggle" [disabled]="busy"
+              [ariaLabel]="project.starred ? 'Unstar this project' : 'Star this project'" (onClick)="toggleStar()" />
+          }
+          <div class="flex-1">
+            <h2 class="m-0 project-name">{{ project.name }}</h2>
+            <small class="text-color-secondary">
+              {{ isOwner ? 'Your project' : 'Shared by ' + (project.owner_name || 'another user') }}
+              @if (project.created) { · created {{ project.created | date: 'yyyy-MM-dd' }} }
+              · {{ genesetCount(project.geneset_count) }}
+            </small>
+            @if (project.notes) {
+              <p class="mt-2 mb-0 white-space-pre-line project-notes">{{ project.notes }}</p>
+            }
+          </div>
+          @if (isOwner) {
+            <p-button label="Edit" icon="pi pi-pencil" [outlined]="true" size="small" styleClass="edit-project"
+              (onClick)="startEditing()" />
+          }
+        </div>
+      }
+
+      <!-- Sharing -->
+      <div class="surface-50 border-round p-3 mb-3 sharing-panel">
+        <div class="flex flex-wrap align-items-center gap-2">
+          <strong class="text-sm">Shared with</strong>
+          @for (group of project.groups; track group.id) {
+            <p-tag [value]="group.name" severity="secondary" />
+          } @empty {
+            <span class="text-sm text-color-secondary shared-with-none">{{ project.public ? 'everyone' : 'no groups: only you can see it' }}</span>
+          }
+          @if (isOwner && !sharing) {
+            <p-button label="Share…" icon="pi pi-users" [text]="true" size="small" styleClass="ml-auto start-sharing"
+              (onClick)="startSharing()" />
+          }
+        </div>
+        @if (sharing) {
+          <div class="flex flex-wrap align-items-center gap-2 mt-2 share-form">
+            <p-multiselect
+              inputId="shareGroups"
+              ariaLabel="Groups to share this project with"
+              class="w-20rem max-w-full"
+              [options]="shareChoices"
+              optionLabel="name"
+              optionValue="id"
+              [(ngModel)]="shareGroupIds"
+              [loading]="groupsLoading"
+              [filter]="shareChoices.length > 8"
+              display="chip"
+              placeholder="No groups: private"
+              appendTo="body"
+            />
+            <p-button label="Save sharing" icon="pi pi-check" size="small" styleClass="save-sharing"
+              [loading]="busy" (onClick)="saveSharing()" />
+            <p-button label="Cancel" [text]="true" size="small" (onClick)="sharing = false" />
+            @if (!groupsLoading && !shareChoices.length) {
+              <small class="block w-full text-color-secondary">
+                You are in no groups yet. <a routerLink="/groups">Create or join one</a> to share with it.
+              </small>
+            } @else {
+              <small class="block w-full text-color-secondary">
+                Members of these groups can open the project and the gene sets in it they are allowed to read.
+              </small>
+            }
+          </div>
+        }
+      </div>
+
+      <!-- Gene sets -->
+      <div class="flex flex-wrap align-items-center gap-2 mb-2">
+        <h3 class="m-0 mr-2">Gene sets</h3>
+        <p-button label="Analyze" icon="pi pi-chart-bar" size="small" styleClass="analyze-project"
+          routerLink="/analyze" [queryParams]="{ project: project.id }" [disabled]="!genesets.length" />
+        <p-button label="Add all to basket" icon="pi pi-shopping-bag" [outlined]="true" size="small"
+          styleClass="all-to-basket" [disabled]="!genesets.length" (onClick)="addAllToBasket()" />
+        @if (isOwner) {
+          <p-button [label]="'Add basket (' + basket.count() + ')'" icon="pi pi-plus" [outlined]="true" size="small"
+            styleClass="add-basket" [disabled]="!basket.count() || busy" (onClick)="addBasket()" />
+          <p-button [label]="selected.length ? 'Take out ' + selected.length : 'Take out'" icon="pi pi-minus-circle"
+            severity="secondary" [outlined]="true" size="small" styleClass="remove-selected"
+            [disabled]="!selected.length || busy" (onClick)="removeSelected()" />
+        }
+      </div>
+      @if (withheld) {
+        <p class="text-sm text-color-secondary withheld-note">
+          {{ genesetCount(withheld) }} more {{ withheld === 1 ? 'is' : 'are' }} in this project but not shared with you.
+        </p>
+      }
+
+      @if (!loading && !genesets.length) {
+        <app-empty-state icon="pi-folder-open" title="No gene sets here yet"
+          [detail]="isOwner ? 'Add the basket, or use Add to project on a gene set\'s page.' : undefined" />
+      } @else {
+        <p-table [value]="genesets" [loading]="loading" dataKey="id" [(selection)]="selected"
+          [paginator]="genesets.length > 50" [rows]="50" styleClass="p-datatable-sm project-genesets">
+          <ng-template pTemplate="header">
+            <tr>
+              @if (isOwner) {
+                <th class="w-3rem"><p-tableHeaderCheckbox /></th>
+              }
+              <th style="width: 8rem">ID</th>
+              <th>Name</th>
+              <th>Species</th>
+              <th style="width: 6rem">Size</th>
+              <th style="width: 7rem">Tier</th>
+              <th class="w-3rem"><span class="p-hidden-accessible">Basket</span></th>
+            </tr>
+          </ng-template>
+          <ng-template pTemplate="body" let-geneset>
+            <tr class="geneset-row" [attr.data-geneset-id]="geneset.id">
+              @if (isOwner) {
+                <td><p-tableCheckbox [value]="geneset" /></td>
+              }
+              <td><p-tag [value]="'GS' + geneset.id" severity="success" styleClass="text-xs font-monospace" /></td>
+              <td><a [routerLink]="['/geneset', geneset.id]" class="font-semibold">{{ geneset.name }}</a></td>
+              <td><em>{{ speciesName(geneset.species_id) }}</em></td>
+              <td>{{ geneset.count }}</td>
+              <td><app-tier-tag [tier]="geneset.curation_id"></app-tier-tag></td>
+              <td><app-basket-toggle [geneset]="geneset" [compact]="true"></app-basket-toggle></td>
+            </tr>
+          </ng-template>
+        </p-table>
+      }
+
+      @if (isOwner) {
+        <div class="flex gap-2 mt-4 pt-3 border-top-1 surface-border">
+          <p-button [label]="confirmingDelete ? 'Delete this project?' : 'Delete project'"
+            [icon]="confirmingDelete ? 'pi pi-exclamation-triangle' : 'pi pi-trash'"
+            severity="danger" [outlined]="!confirmingDelete" size="small" styleClass="delete-project"
+            [disabled]="busy" (onClick)="deleteProject()" />
+          @if (confirmingDelete) {
+            <p-button label="Keep" [text]="true" size="small" (onClick)="confirmingDelete = false" />
+            <small class="align-self-center text-color-secondary">The gene sets in it are not deleted.</small>
+          }
+        </div>
+      }
+    }
+  </p-card>
+</div>

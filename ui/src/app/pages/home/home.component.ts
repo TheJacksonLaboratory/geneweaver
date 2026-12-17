@@ -9,15 +9,20 @@ import { GeneSetListComponent } from "../../components/genesetlist/genesetlist.c
 import { Paging } from "jax-apiutils"
 import { GeneSet } from "../../models/gene-set";
 import { Router } from "@angular/router";
+import { EmptyStateComponent } from "../../components/empty-state/empty-state.component";
+import { BasketService } from "../../services/basket.service";
+import { NotifyService } from "../../services/notify.service";
 
 @Component({
   selector: 'app-home',
-  imports: [CommonModule, GenesetSearchComponent, GeneSetListComponent, ButtonModule, PaginatorModule],
+  imports: [CommonModule, GenesetSearchComponent, GeneSetListComponent, ButtonModule, PaginatorModule, EmptyStateComponent],
   templateUrl: './home.component.html',
   styleUrl: './home.component.scss',
 })
 export class HomeComponent {
   private router = inject(Router);
+  readonly basket = inject(BasketService);
+  private readonly notify = inject(NotifyService);
 
   isSearchActive = false;
   isLoading = false;
@@ -31,6 +36,24 @@ export class HomeComponent {
 
   constructor() {
     setTimeout(() => this.isSpinning.set(false), 700);
+  }
+
+  /** Results on this page not yet in the basket. */
+  get notInBasket(): GeneSet[] {
+    return this.geneSets.filter((geneset) => !this.basket.has(geneset.id));
+  }
+
+  /** Put every result on this page in the basket (G3-790). */
+  addPageToBasket(): void {
+    const { added, refused } = this.basket.add(this.notInBasket);
+    if (refused) {
+      this.notify.error(
+        'The basket is full',
+        `${added} added; ${refused} did not fit. Remove some from the basket first.`,
+      );
+    } else {
+      this.notify.success(`Added ${added} gene set${added === 1 ? '' : 's'} to the basket`);
+    }
   }
 
   onSearchExecuted() {
