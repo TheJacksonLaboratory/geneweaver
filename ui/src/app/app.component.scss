@@ -1,0 +1,10 @@
+/* The header's home link: the logo at the banner's text size, not its 50px file size. */
+.home-logo {
+  width: 1.75rem;
+  height: 1.75rem;
+}
+.home-link,
+.home-link:hover {
+  color: inherit;
+  text-decoration: none;
+}

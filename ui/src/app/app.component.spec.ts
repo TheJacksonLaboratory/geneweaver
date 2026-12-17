@@ -71,4 +71,22 @@ describe('AppComponent', () => {
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('p-toast')).not.toBeNull();
   });
+  it('leads back to the search from the logo and name in the header', () => {
+    const fixture = TestBed.createComponent(AppComponent);
+    fixture.detectChanges();
+    const home: HTMLAnchorElement = fixture.nativeElement.querySelector('a.home-link');
+    expect(home.getAttribute('href')).toBe('/');
+    expect(home.querySelector('img')?.getAttribute('src')).toBe('geneweaver-logo.png');
+    expect(home.textContent).toContain('Geneweaver');
+    expect(fixture.nativeElement.textContent).not.toContain('A new search experiment');
+  });
+
+  it('shows the version in the footer, not the header', () => {
+    const fixture = TestBed.createComponent(AppComponent);
+    fixture.detectChanges();
+    const app = fixture.componentInstance;
+    const footer: HTMLElement = fixture.nativeElement.querySelector('footer.app-footer');
+    expect(footer.querySelector('.app-version')?.textContent).toBe(`v${app.version}`);
+    expect(fixture.nativeElement.querySelector('.gw-banner').textContent).not.toContain(`v${app.version}`);
+  });
 });
