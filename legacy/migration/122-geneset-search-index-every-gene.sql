@@ -80,8 +80,8 @@
 -- SCOPE  -- read before running
 ------------------------------------------------------------------------------------------------------------------------
 --
--- DOES: build the new view beside the live one, index it, then swap the two in one short
--- transaction. Search keeps answering from the old view while the new one builds.
+-- DOES: build the new view beside the live one, index it, check it, then swap the two in one
+-- short transaction that a failed check aborts. Search keeps answering from the old view while the new one builds.
 --
 -- DOES NOT: write any gene set, gene, threshold, flag or membership. gsv_in_threshold is read by
 -- nothing here and changes nowhere. The view is derived data, rebuilt from its sources, so no audit
@@ -90,7 +90,7 @@
 -- Run it as the environment's application role (geneweaver-dev, geneweaver-sqa, ...), which owns the
 -- live view. The rebuilt view must keep that owner so the nightly refresh job can refresh it.
 --
--- Apply plainly, NOT with --single-transaction (steps 1-2 are long and run outside the swap):
+-- Apply plainly, NOT with --single-transaction (step 1 is long and runs outside the swap):
 --     psql -v ON_ERROR_STOP=1 -f 122-geneset-search-index-every-gene.sql
 --
 -- Do not run it while the nightly refresh CronJob is running. Its schedule is in
@@ -230,35 +230,63 @@ FROM geneset_query gq
 CREATE UNIQUE INDEX geneset_search_g3835_unique_idx ON production.geneset_search_g3835 (gs_id);
 CREATE INDEX geneset_search_g3835_idx ON production.geneset_search_g3835 USING gin (_combined_tsvector);
 
--- 2) Verify the replacement before it goes live. Both must hold, or stop here: the live view is
---    still untouched, and `DROP MATERIALIZED VIEW production.geneset_search_g3835;` undoes step 1.
+-- 2) Verify the replacement, then 3) swap, in one transaction. The checks run first and RAISE on
+--    failure, before the DROP takes any lock, so a failed check leaves the live view untouched and
+--    serving. Because they sit inside the transaction, a failure aborts the swap whether or not psql
+--    was given ON_ERROR_STOP: every later statement fails, and COMMIT rolls back. To undo step 1
+--    after a failure, `DROP MATERIALIZED VIEW production.geneset_search_g3835;`.
 --
---    a) One row per non-deleted gene set, the same as the live tables. The two counts must be equal.
-SELECT (SELECT count(*) FROM production.geneset_search_g3835) AS new_rows,
-       (SELECT count(*) FROM production.geneset WHERE gs_status <> 'deleted') AS live_genesets;
+--    a) One row per non-deleted gene set, the same as the live tables. A gene set created or
+--       deleted while step 1 ran also makes the counts differ; rerun the file from the top.
+--    b) A gene outside its gene set's threshold is now found by keyword. Skipped on a database
+--       with no out-of-threshold genes. Run against the live view on dev before this change,
+--       2026-12-08, the same probe returned (746, 'C1qb', false): GS746 holds C1qb outside its
+--       threshold, and the keyword "C1qb" did not find it.
+BEGIN;
 
---    b) A gene outside its gene set's threshold is now found by keyword. Must return found = true
---       (or no row, on a database with no out-of-threshold genes). Run against the live view on
---       dev before this change, 2026-12-08, the same query returned (746, 'C1qb', false):
---       GS746 holds C1qb outside its threshold, and the keyword "C1qb" did not find it.
-WITH probe AS (
-    SELECT gsv.gs_id, g.ode_ref_id
+DO $$
+DECLARE
+    new_rows      bigint;
+    live_genesets bigint;
+    probe_gs_id   bigint;
+    probe_gene    text;
+    probe_found   boolean;
+BEGIN
+    SELECT count(*) INTO new_rows FROM production.geneset_search_g3835;
+    SELECT count(*) INTO live_genesets FROM production.geneset WHERE gs_status <> 'deleted';
+    RAISE NOTICE 'G3-835 check a: % rows in the new view, % non-deleted gene sets', new_rows, live_genesets;
+    IF new_rows <> live_genesets THEN
+        RAISE EXCEPTION 'G3-835 check a failed: the new view has % rows but there are % non-deleted gene sets; the live view is unchanged',
+            new_rows, live_genesets;
+    END IF;
+
+    SELECT gsv.gs_id, g.ode_ref_id INTO probe_gs_id, probe_gene
     FROM extsrc.geneset_value gsv
              JOIN extsrc.gene g USING (ode_gene_id)
              JOIN extsrc.gene_info USING (ode_gene_id)
              JOIN production.geneset gs USING (gs_id)
     WHERE NOT gsv.gsv_in_threshold AND g.ode_pref AND gs.gs_status <> 'deleted'
       AND g.ode_ref_id ~ '^[A-Za-z][A-Za-z0-9]{2,}$'
-    LIMIT 1
-)
-SELECT probe.gs_id, probe.ode_ref_id,
-       EXISTS (SELECT 1 FROM production.geneset_search_g3835 s
-               WHERE s.gs_id = probe.gs_id
-                 AND s._combined_tsvector @@ plainto_tsquery('english', probe.ode_ref_id)) AS found
-FROM probe;
+    LIMIT 1;
 
--- 3) Swap. One short transaction, so a search sees either the old view or the new one.
-BEGIN;
+    IF probe_gs_id IS NULL THEN
+        RAISE NOTICE 'G3-835 check b: skipped, no out-of-threshold preferred gene to probe';
+    ELSE
+        SELECT EXISTS (SELECT 1 FROM production.geneset_search_g3835 s
+                       WHERE s.gs_id = probe_gs_id
+                         AND s._combined_tsvector @@ plainto_tsquery('english', probe_gene))
+        INTO probe_found;
+        RAISE NOTICE 'G3-835 check b: GS% holds % outside its threshold; keyword finds it: %',
+            probe_gs_id, probe_gene, probe_found;
+        IF NOT probe_found THEN
+            RAISE EXCEPTION 'G3-835 check b failed: keyword % does not find GS% in the new view; the live view is unchanged',
+                probe_gene, probe_gs_id;
+        END IF;
+    END IF;
+END
+$$;
+
+-- 3) Swap. Searches see either the old view or the new one.
 DROP MATERIALIZED VIEW production.geneset_search;
 ALTER MATERIALIZED VIEW production.geneset_search_g3835 RENAME TO geneset_search;
 ALTER INDEX production.geneset_search_g3835_unique_idx RENAME TO geneset_search_unique_idx;

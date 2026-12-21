@@ -171,17 +171,26 @@ export class GeneSetComponent implements OnInit {
     this.geneset_values = [];
     this.loadError = undefined;
     this.publication = null;
+    this.has_publication = false;
     this.ontologies = [];
     this.genesInThreshold = [];
     this.displayGenesInThreshold = '';
     this.configMenuItems.forEach((item) => (item.disabled = true));
   }
 
+  /**
+   * Whether an answer is for a gene set the route has since moved away from. Every request this
+   * page makes for a gene set checks it, so a slow answer for GS1 cannot fill in GS2's page.
+   */
+  private isStale(genesetId: string): boolean {
+    return genesetId !== this.requestedId;
+  }
+
   private fetchGenesetDetails(genesetId: string) {
     this.gwApi.get(`/genesets/${genesetId}`).pipe(renderAfter(this.changes)).subscribe({
       next: (response) => {
-        if (genesetId !== this.requestedId) {
-          return; // An earlier gene set's answer, arriving after the route moved on.
+        if (this.isStale(genesetId)) {
+          return;
         }
         this.genesetDetails = response.object;
         this.geneset = this.genesetDetails.geneset;
@@ -197,7 +206,7 @@ export class GeneSetComponent implements OnInit {
         }
       },
       error: (error: HttpFailure) => {
-        if (genesetId !== this.requestedId) {
+        if (this.isStale(genesetId)) {
           return;
         }
         this.loadError = describeHttpError(error, `load gene set GS${genesetId}`);
@@ -208,10 +217,16 @@ export class GeneSetComponent implements OnInit {
   private fetchPublicationDetails(genesetId: string) {
     this.gwApi.get(`/genesets/${genesetId}/publication`).pipe(renderAfter(this.changes)).subscribe({
       next: (response) => {
+        if (this.isStale(genesetId)) {
+          return;
+        }
         this.publication = response.object;
         this.has_publication = true;
       },
       error: (error) => {
+        if (this.isStale(genesetId)) {
+          return;
+        }
         this.publication = null;
 
         // Only set has_publication to false if it's a 404 error
@@ -232,16 +247,20 @@ export class GeneSetComponent implements OnInit {
       )
       .pipe(renderAfter(this.changes)).subscribe({
         next: (response) => {
+          if (this.isStale(genesetId)) {
+            return;
+          }
           this.ontologies = response.data;
         },
         error: (error) => {
-          this.publication = null;
-
-          // Only set has_publication to false if it's a 404 error
-          if (error.status === 404) {
-            this.has_publication = false;
-          } else {
-            console.error('Error fetching publication details:', error);
+          if (this.isStale(genesetId)) {
+            return;
+          }
+          // An ontology failure says nothing about the publication, which this handler used to
+          // clear (copied from fetchPublicationDetails).
+          this.ontologies = [];
+          if (error.status !== 404) {
+            console.error('Error fetching ontology annotations:', error);
           }
         },
       });
@@ -260,6 +279,9 @@ export class GeneSetComponent implements OnInit {
       )
       .pipe(renderAfter(this.changes)).subscribe({
         next: (response) => {
+          if (this.isStale(genesetId)) {
+            return;
+          }
           this.genesInThreshold = response.data;
           if (this.genesInThreshold.length > 0) {
             this.displayGenesInThreshold = "| (genes in threshold: " + this.genesInThreshold.length + ")";
