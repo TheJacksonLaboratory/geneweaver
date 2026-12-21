@@ -10,7 +10,57 @@
     <div class="formgrid grid">
       <div class="field col-12 md:col-6">
         <label for="genesetIds" class="block mb-2">Gene sets</label>
-        <app-geneset-picker inputId="genesetIds" [(ids)]="genesetIdInput" [filters]="searchFilters"></app-geneset-picker>
+        <app-geneset-picker inputId="genesetIds" [(ids)]="genesetIdInput" [filters]="searchFilters"
+          [known]="knownGenesets"></app-geneset-picker>
+        <!-- Gene sets from the basket (G3-790) or a project (G3-796). -->
+        <div class="flex flex-wrap align-items-center gap-2 mt-2 hand-off">
+          <p-button
+            [label]="'Add from basket (' + basket.count() + ')'"
+            icon="pi pi-shopping-bag"
+            size="small"
+            [outlined]="true"
+            [disabled]="!basket.count()"
+            styleClass="add-from-basket"
+            (onClick)="addFromBasket()"
+          ></p-button>
+          @if (session.authenticated) {
+            <p-select
+              inputId="projectPicker"
+              ariaLabel="A project to add gene sets from"
+              [options]="projectOptions"
+              [group]="true"
+              optionGroupLabel="label"
+              optionGroupChildren="items"
+              optionLabel="name"
+              optionValue="id"
+              [(ngModel)]="selectedProjectId"
+              [filter]="true"
+              filterBy="name"
+              [loading]="projectsLoading"
+              [disabled]="!hasProjects"
+              [placeholder]="hasProjects || projectsLoading ? 'Add from a project…' : 'No projects yet'"
+              size="small"
+              appendTo="body"
+              styleClass="project-picker"
+            ></p-select>
+            <p-button
+              label="Add"
+              icon="pi pi-plus"
+              size="small"
+              [outlined]="true"
+              [disabled]="selectedProjectId === undefined || loadingProject"
+              [loading]="loadingProject"
+              styleClass="add-from-project"
+              (onClick)="addFromProject()"
+            ></p-button>
+          }
+        </div>
+        @if (handOffNote) {
+          <small class="block mt-1 text-color-secondary hand-off-note" aria-live="polite">{{ handOffNote }}</small>
+        }
+        @if (handOffError) {
+          <small class="block mt-1 text-orange-600 hand-off-error" aria-live="polite">{{ handOffError }}</small>
+        }
         <!-- The search page's filters (G3-777, G3-764), narrowing the suggestions. -->
         <p-button
           [label]="searchFilterCount ? 'Search filters (' + searchFilterCount + ')' : 'Search filters'"
@@ -255,8 +305,14 @@
       </section>
     }
 
-    <!-- The selected tool's options, with legacy's labels, choices and defaults
-    (tool-options.ts mirrors odestatic.tool_param). One block for every tool. -->
+    <!-- The selected tool's options, as GET /tools/{tool} describes them: legacy's choices
+    and defaults from odestatic.tool_param, plus v3's own. One block for every tool. -->
+    @if (optionsLoading && !selectedToolReason) {
+      <p class="options-loading text-color-secondary mb-3">Loading the options…</p>
+    }
+    @if (optionsError && !selectedToolReason) {
+      <p-message severity="error" [text]="optionsError" styleClass="options-error w-full mb-3"></p-message>
+    }
     @if (visibleOptions.length && !selectedToolReason) {
       <section
         class="tool-options mb-3"
@@ -315,13 +371,24 @@
                   <input
                     [id]="optionId(option)"
                     type="number"
-                    step="1"
-                    [min]="$any(option).min"
+                    [step]="$any(option).integer ? 1 : 'any'"
+                    [min]="$any(option).min ?? null"
                     pInputText
                     class="w-full"
                     [(ngModel)]="optionValues[option.key]"
                     [attr.aria-describedby]="option.help ? optionId(option) + '-help' : null"
                     />
+                }
+                @case ('genes') {
+                  <label [for]="optionId(option)" class="block mb-2">{{ option.label }}</label>
+                  <textarea
+                    [id]="optionId(option)"
+                    rows="2"
+                    class="p-inputtext w-full"
+                    placeholder="e.g. Drd2 Th Comt"
+                    [(ngModel)]="optionValues[option.key]"
+                    [attr.aria-describedby]="option.help ? optionId(option) + '-help' : null"
+                  ></textarea>
                 }
                 @case ('checkbox') {
                   <div class="flex align-items-center">

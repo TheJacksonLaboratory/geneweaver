@@ -104,7 +104,8 @@ import { renderAfter } from '../../utils/render-after';
     </div>
     <small id="genesetSearchHelp" class="block mt-2 text-left text-color-secondary font-normal">
       Results are always gene sets. Keywords find gene sets whose name, description, publication
-      (title, abstract, authors), ontology terms or genes mention them; every keyword must match, and
+      (title, abstract, authors), ontology terms or genes mention them; a gene matches wherever it is
+      in the set, whatever its score. Every keyword must match, and
       <strong>OR</strong> in capitals matches either (<em>alcohol OR cocaine</em>). To find the gene
       sets that contain one or more genes or their homologs, optionally only where their scores
       are in a range, use <strong>Filters</strong> &rsaquo; <em>Genes</em>.

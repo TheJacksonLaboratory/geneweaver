@@ -13,7 +13,9 @@ from geneweaver.api.controller import (
     auth,
     genes,
     genesets,
+    groups,
     monitors,
+    projects,
     publications,
     search,
     species,
@@ -60,6 +62,8 @@ api_router.include_router(species.router)
 api_router.include_router(search.router)
 api_router.include_router(monitors.router)
 api_router.include_router(tools.router)
+api_router.include_router(projects.router)
+api_router.include_router(groups.router)
 api_router.include_router(auth.router)
 
 app.include_router(api_router, prefix=settings.API_PREFIX)

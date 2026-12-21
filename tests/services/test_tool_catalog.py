@@ -4,6 +4,9 @@ The rows are dev's (2026-11-19), as read from the database, so the mapping is te
 what legacy's table actually holds -- its placeholders and typos included.
 """
 
+import json
+import os
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
@@ -250,7 +253,46 @@ def test_a_one_entry_list_is_a_number_field_not_a_choice() -> None:
         [],
         1,
     )
-    assert _field("GeneSetViewer_MinDegree")["widget"] == "number"
+    assert field["minimum"] == 1
+
+
+def test_minimum_degree_offers_auto_where_legacys_list_is_a_placeholder() -> None:
+    """MinDegree's ["1"] stands for legacy's "Auto, or a number"; v3 takes "auto" too."""
+    field = _field("GeneSetViewer_MinDegree")
+
+    assert field["widget"] == "select"
+    assert field["options"] == ["auto", 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    assert field["choices"][0] == {"value": "auto", "label": "Auto"}
+    assert field["default"] == 1
+
+
+def test_choices_keep_legacys_text_as_their_labels() -> None:
+    """The form shows what legacy showed and sends what v3 reads."""
+    homology = _field("DBSCAN_Homology")
+    p_value = _field("JaccardSimilarity_p-Value")
+    method = _field("JaccardClustering_Method")
+
+    assert homology["choices"] == [
+        {"value": True, "label": "Included"},
+        {"value": False, "label": "Excluded"},
+    ]
+    assert [c["label"] for c in p_value["choices"]] == ["1.0", "0.5", "0.10", "0.05", "0.01", "0"]
+    assert [c["value"] for c in p_value["choices"]] == p_value["options"]
+    assert method["choices"][3] == {"value": "mcquitty", "label": "McQuitty"}
+
+
+def test_v3_relabels_what_legacy_names_unclearly() -> None:
+    """Legacy's "Except" is the genes in exactly one gene set; labels are words, not names."""
+    relation = _field("BooleanAlgebra_Relation")
+    min_points = _field("DBSCAN_minPts")
+
+    assert relation["choices"][2] == {"value": "except", "label": "Symmetric difference"}
+    assert (min_points["label"], min_points["legacy_description"]) == (
+        "Minimum points",
+        "DBSCAN_minPts help",
+    )
+    assert _field("GeneSetViewer_SupressDisconnected")["label"] == "Hide disconnected gene sets"
+    assert _field("DBSCAN_Homology")["widget"] == "radio"
 
 
 def test_legacys_misspelt_checkbox_is_a_checkbox() -> None:
@@ -289,12 +331,13 @@ def test_a_tool_is_described_with_its_fields_and_what_it_leaves_out() -> None:
     )
     keys = [field["key"] for field in described["parameters"]]
     assert keys == [
-        "disable_bootstrap",
         "include_homology",
+        "disable_bootstrap",
         "max_level",
         "min_genes",
         "p_value_threshold",
         "use_fdr",
+        "emphasis_genes",
     ]
     unsupported = [p["legacy_name"] for p in described["unsupported_legacy_parameters"]]
     assert unsupported == [
@@ -315,6 +358,54 @@ def test_a_tool_without_a_legacy_row_still_has_its_v3_fields() -> None:
 
     assert (described["label"], described["legacy_classname"]) == ("UpSet", None)
     assert [f["key"] for f in described["parameters"]] == ["include_homology", "include_zeros"]
+    # The form's default is legacy's Included, as for every other tool.
+    assert described["parameters"][0]["default"] is True
+
+
+def test_at_least_is_shown_only_for_an_intersection() -> None:
+    """BooleanAlgebra's "at least N" means nothing for a union or a difference."""
+    tools, params = _cursor_with(DEV_TOOLS, ROWS)
+    with tools, params:
+        fields = catalog.describe(Mock(), "boolean_algebra")["parameters"]
+
+    at_least = next(field for field in fields if field["key"] == "at_least")
+    assert at_least["shown_when"] == {"relation": ["intersection"]}
+    assert at_least["minimum"] == 1
+
+
+@pytest.mark.parametrize("tool", ["geneset_graph", "phenome_map"])
+def test_the_tools_that_emphasise_genes_take_them(tool) -> None:
+    """The two tools whose results mark emphasis genes take them with the run (G3-802)."""
+    tools, params = _cursor_with(DEV_TOOLS, ROWS)
+    with tools, params:
+        fields = catalog.describe(Mock(), tool)["parameters"]
+
+    emphasis = next(field for field in fields if field["key"] == "emphasis_genes")
+    assert (emphasis["type"], emphasis["widget"], emphasis["default"]) == ("array", "genes", [])
+
+
+UI_FIXTURE = Path(__file__).parents[2] / "ui/src/app/pages/analyze/tool-forms.fixture.json"
+
+
+def test_the_analyze_pages_fixture_is_what_the_api_describes() -> None:
+    """The Analyze page's tests build its forms from this file, so it must be the API's.
+
+    Regenerate after changing a form: ``UPDATE_UI_FIXTURE=1 uv run pytest`` on this test.
+    """
+    if not UI_FIXTURE.parent.is_dir():
+        pytest.skip("UI sources not present in this checkout")
+    tools, params = _cursor_with(DEV_TOOLS, ROWS)
+    with tools, params:
+        forms = {
+            name: catalog.describe(Mock(), name)["parameters"]
+            for name in sorted(catalog.catalogue(Mock()))
+        }
+    if os.environ.get("UPDATE_UI_FIXTURE"):
+        UI_FIXTURE.write_text(json.dumps(forms, indent=2) + "\n")
+
+    assert json.loads(UI_FIXTURE.read_text()) == forms, (
+        "The UI's tool form fixture is stale; regenerate it with UPDATE_UI_FIXTURE=1."
+    )
 
 
 def test_an_unknown_tool_is_not_described() -> None:

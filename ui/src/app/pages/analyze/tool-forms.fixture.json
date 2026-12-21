@@ -1,0 +1,880 @@
+{
+  "abba": [],
+  "boolean_algebra": [
+    {
+      "key": "relation",
+      "label": "Relation",
+      "description": "Which of the gene sets' genes to report.",
+      "type": "string",
+      "widget": "radio",
+      "default": "union",
+      "options": [
+        "union",
+        "intersection",
+        "except"
+      ],
+      "choices": [
+        {
+          "value": "union",
+          "label": "Union"
+        },
+        {
+          "value": "intersection",
+          "label": "Intersection"
+        },
+        {
+          "value": "except",
+          "label": "Symmetric difference"
+        }
+      ],
+      "minimum": null,
+      "shown_when": null,
+      "legacy_name": "BooleanAlgebra_Relation",
+      "legacy_description": "BooleanAlgebra_Relation help"
+    },
+    {
+      "key": "at_least",
+      "label": "In at least N gene sets",
+      "description": "Report the genes found in at least this many of the gene sets.",
+      "type": "integer",
+      "widget": "number",
+      "default": 2,
+      "options": [],
+      "choices": [],
+      "minimum": 1,
+      "shown_when": {
+        "relation": [
+          "intersection"
+        ]
+      },
+      "legacy_name": null,
+      "legacy_description": null
+    }
+  ],
+  "combine": [
+    {
+      "key": "include_homology",
+      "label": "Homology",
+      "description": "Included treats orthologous genes from different species as the same gene, so gene sets from different species can overlap.",
+      "type": "boolean",
+      "widget": "radio",
+      "default": true,
+      "options": [
+        true,
+        false
+      ],
+      "choices": [
+        {
+          "value": true,
+          "label": "Included"
+        },
+        {
+          "value": false,
+          "label": "Excluded"
+        }
+      ],
+      "minimum": null,
+      "shown_when": null,
+      "legacy_name": "Combine_Homology",
+      "legacy_description": "Combine_Homology help"
+    }
+  ],
+  "dbscan": [
+    {
+      "key": "include_homology",
+      "label": "Homology",
+      "description": "Included treats orthologous genes from different species as the same gene, so gene sets from different species can overlap.",
+      "type": "boolean",
+      "widget": "radio",
+      "default": true,
+      "options": [
+        true,
+        false
+      ],
+      "choices": [
+        {
+          "value": true,
+          "label": "Included"
+        },
+        {
+          "value": false,
+          "label": "Excluded"
+        }
+      ],
+      "minimum": null,
+      "shown_when": null,
+      "legacy_name": "DBSCAN_Homology",
+      "legacy_description": "DBSCAN_Homology help"
+    },
+    {
+      "key": "epsilon",
+      "label": "Epsilon",
+      "description": "How many gene-set links apart two genes may be and still count as neighbours.",
+      "type": "integer",
+      "widget": "number",
+      "default": 1,
+      "options": [],
+      "choices": [],
+      "minimum": 1,
+      "shown_when": null,
+      "legacy_name": "DBSCAN_epsilon",
+      "legacy_description": "DBSCAN_epsilon help"
+    },
+    {
+      "key": "min_points",
+      "label": "Minimum points",
+      "description": "How many neighbours a gene needs to start a cluster.",
+      "type": "integer",
+      "widget": "number",
+      "default": 1,
+      "options": [],
+      "choices": [],
+      "minimum": 1,
+      "shown_when": null,
+      "legacy_name": "DBSCAN_minPts",
+      "legacy_description": "DBSCAN_minPts help"
+    }
+  ],
+  "geneset_graph": [
+    {
+      "key": "include_homology",
+      "label": "Homology",
+      "description": "Included treats orthologous genes from different species as the same gene, so gene sets from different species can overlap.",
+      "type": "boolean",
+      "widget": "radio",
+      "default": true,
+      "options": [
+        true,
+        false
+      ],
+      "choices": [
+        {
+          "value": true,
+          "label": "Included"
+        },
+        {
+          "value": false,
+          "label": "Excluded"
+        }
+      ],
+      "minimum": null,
+      "shown_when": null,
+      "legacy_name": "GeneSetViewer_Homology",
+      "legacy_description": "GeneSetViewer_Homology help"
+    },
+    {
+      "key": "min_degree",
+      "label": "Minimum degree",
+      "description": "Draw only genes in at least this many of the gene sets. Auto picks a cut as legacy did.",
+      "type": "integer",
+      "widget": "select",
+      "default": 1,
+      "options": [
+        "auto",
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10
+      ],
+      "choices": [
+        {
+          "value": "auto",
+          "label": "Auto"
+        },
+        {
+          "value": 1,
+          "label": "1"
+        },
+        {
+          "value": 2,
+          "label": "2"
+        },
+        {
+          "value": 3,
+          "label": "3"
+        },
+        {
+          "value": 4,
+          "label": "4"
+        },
+        {
+          "value": 5,
+          "label": "5"
+        },
+        {
+          "value": 6,
+          "label": "6"
+        },
+        {
+          "value": 7,
+          "label": "7"
+        },
+        {
+          "value": 8,
+          "label": "8"
+        },
+        {
+          "value": 9,
+          "label": "9"
+        },
+        {
+          "value": 10,
+          "label": "10"
+        }
+      ],
+      "minimum": null,
+      "shown_when": null,
+      "legacy_name": "GeneSetViewer_MinDegree",
+      "legacy_description": "GeneSetViewer_MinDegree help"
+    },
+    {
+      "key": "suppress_disconnected",
+      "label": "Hide disconnected gene sets",
+      "description": "Leave out gene sets none of whose genes reach the minimum degree.",
+      "type": "boolean",
+      "widget": "checkbox",
+      "default": true,
+      "options": [
+        false,
+        true
+      ],
+      "choices": [
+        {
+          "value": false,
+          "label": "Off"
+        },
+        {
+          "value": true,
+          "label": "On"
+        }
+      ],
+      "minimum": null,
+      "shown_when": null,
+      "legacy_name": "GeneSetViewer_SupressDisconnected",
+      "legacy_description": "GeneSetViewer_SupressDisconnected help"
+    },
+    {
+      "key": "emphasis_genes",
+      "label": "Emphasis genes",
+      "description": "Gene symbols to highlight in the result, separated by spaces or commas.",
+      "type": "array",
+      "widget": "genes",
+      "default": [],
+      "options": [],
+      "choices": [],
+      "minimum": null,
+      "shown_when": null,
+      "legacy_name": null,
+      "legacy_description": null
+    }
+  ],
+  "hypergeometric": [
+    {
+      "key": "include_homology",
+      "label": "Homology",
+      "description": "Included treats orthologous genes from different species as the same gene, so gene sets from different species can overlap.",
+      "type": "boolean",
+      "widget": "radio",
+      "default": true,
+      "options": [
+        true,
+        false
+      ],
+      "choices": [
+        {
+          "value": true,
+          "label": "Included"
+        },
+        {
+          "value": false,
+          "label": "Excluded"
+        }
+      ],
+      "minimum": null,
+      "shown_when": null,
+      "legacy_name": "HyperGeometric_Homology",
+      "legacy_description": "HyperGeometric_Homology help"
+    },
+    {
+      "key": "pairwise_deletion",
+      "label": "Pairwise deletion",
+      "description": "For two gene sets measured on different microarray platforms, count only the genes both platforms measure. No effect on gene sets of gene identifiers.",
+      "type": "boolean",
+      "widget": "checkbox",
+      "default": false,
+      "options": [
+        false,
+        true
+      ],
+      "choices": [
+        {
+          "value": false,
+          "label": "Disabled"
+        },
+        {
+          "value": true,
+          "label": "Enabled"
+        }
+      ],
+      "minimum": null,
+      "shown_when": null,
+      "legacy_name": "HyperGeometric_PairwiseDeletion",
+      "legacy_description": "HyperGeometric_PairwiseDeletion help"
+    }
+  ],
+  "jaccard_clustering": [
+    {
+      "key": "include_homology",
+      "label": "Homology",
+      "description": "Included treats orthologous genes from different species as the same gene, so gene sets from different species can overlap.",
+      "type": "boolean",
+      "widget": "radio",
+      "default": true,
+      "options": [
+        true,
+        false
+      ],
+      "choices": [
+        {
+          "value": true,
+          "label": "Included"
+        },
+        {
+          "value": false,
+          "label": "Excluded"
+        }
+      ],
+      "minimum": null,
+      "shown_when": null,
+      "legacy_name": "JaccardClustering_Homology",
+      "legacy_description": "JaccardClustering_Homology help"
+    },
+    {
+      "key": "method",
+      "label": "Method",
+      "description": "How the distance between two clusters is measured when deciding which to merge.",
+      "type": "string",
+      "widget": "select",
+      "default": "ward",
+      "options": [
+        "ward",
+        "single",
+        "centroid",
+        "mcquitty",
+        "average",
+        "complete"
+      ],
+      "choices": [
+        {
+          "value": "ward",
+          "label": "Ward"
+        },
+        {
+          "value": "single",
+          "label": "Single"
+        },
+        {
+          "value": "centroid",
+          "label": "Centroid"
+        },
+        {
+          "value": "mcquitty",
+          "label": "McQuitty"
+        },
+        {
+          "value": "average",
+          "label": "Average"
+        },
+        {
+          "value": "complete",
+          "label": "Complete"
+        }
+      ],
+      "minimum": null,
+      "shown_when": null,
+      "legacy_name": "JaccardClustering_Method",
+      "legacy_description": "JaccardClustering_Method help"
+    }
+  ],
+  "jaccard_similarity": [
+    {
+      "key": "include_homology",
+      "label": "Homology",
+      "description": "Included treats orthologous genes from different species as the same gene, so gene sets from different species can overlap.",
+      "type": "boolean",
+      "widget": "radio",
+      "default": true,
+      "options": [
+        true,
+        false
+      ],
+      "choices": [
+        {
+          "value": true,
+          "label": "Included"
+        },
+        {
+          "value": false,
+          "label": "Excluded"
+        }
+      ],
+      "minimum": null,
+      "shown_when": null,
+      "legacy_name": "JaccardSimilarity_Homology",
+      "legacy_description": "JaccardSimilarity_Homology help"
+    },
+    {
+      "key": "pairwise_deletion",
+      "label": "Pairwise deletion",
+      "description": "For two gene sets measured on different microarray platforms, count only the genes both platforms measure. No effect on gene sets of gene identifiers.",
+      "type": "boolean",
+      "widget": "checkbox",
+      "default": false,
+      "options": [
+        false,
+        true
+      ],
+      "choices": [
+        {
+          "value": false,
+          "label": "Disabled"
+        },
+        {
+          "value": true,
+          "label": "Enabled"
+        }
+      ],
+      "minimum": null,
+      "shown_when": null,
+      "legacy_name": "JaccardSimilarity_PairwiseDeletion",
+      "legacy_description": "JaccardSimilarity_PairwiseDeletion help"
+    },
+    {
+      "key": "p_value_threshold",
+      "label": "p-value threshold",
+      "description": "Pairs with a p-value above this are shown as not significant. It only shades and flags results; no pair is removed.",
+      "type": "number",
+      "widget": "select",
+      "default": 1.0,
+      "options": [
+        1.0,
+        0.5,
+        0.1,
+        0.05,
+        0.01,
+        0.0
+      ],
+      "choices": [
+        {
+          "value": 1.0,
+          "label": "1.0"
+        },
+        {
+          "value": 0.5,
+          "label": "0.5"
+        },
+        {
+          "value": 0.1,
+          "label": "0.10"
+        },
+        {
+          "value": 0.05,
+          "label": "0.05"
+        },
+        {
+          "value": 0.01,
+          "label": "0.01"
+        },
+        {
+          "value": 0.0,
+          "label": "0"
+        }
+      ],
+      "minimum": null,
+      "shown_when": null,
+      "legacy_name": "JaccardSimilarity_p-Value",
+      "legacy_description": "JaccardSimilarity_p-Value help"
+    }
+  ],
+  "mset": [
+    {
+      "key": "number_of_samples",
+      "label": "Number of trials",
+      "description": "Random samples drawn to estimate the p-value. More trials take longer.",
+      "type": "integer",
+      "widget": "select",
+      "default": 5000,
+      "options": [
+        5000,
+        10000,
+        15000,
+        30000
+      ],
+      "choices": [
+        {
+          "value": 5000,
+          "label": "5000"
+        },
+        {
+          "value": 10000,
+          "label": "10000"
+        },
+        {
+          "value": 15000,
+          "label": "15000"
+        },
+        {
+          "value": 30000,
+          "label": "30000"
+        }
+      ],
+      "minimum": null,
+      "shown_when": null,
+      "legacy_name": "MSET_NumberofTrials",
+      "legacy_description": "MSET_NumberofTrials help"
+    }
+  ],
+  "phenome_map": [
+    {
+      "key": "include_homology",
+      "label": "Homology",
+      "description": "Included treats orthologous genes from different species as the same gene, so gene sets from different species can overlap.",
+      "type": "boolean",
+      "widget": "radio",
+      "default": true,
+      "options": [
+        true,
+        false
+      ],
+      "choices": [
+        {
+          "value": true,
+          "label": "Included"
+        },
+        {
+          "value": false,
+          "label": "Excluded"
+        }
+      ],
+      "minimum": null,
+      "shown_when": null,
+      "legacy_name": "PhenomeMap_Homology",
+      "legacy_description": "PhenomeMap_Homology help"
+    },
+    {
+      "key": "disable_bootstrap",
+      "label": "Disable bootstrap",
+      "description": "Skip the bootstrap reduction that otherwise runs on graphs of over 100 nodes.",
+      "type": "boolean",
+      "widget": "checkbox",
+      "default": false,
+      "options": [
+        false,
+        true
+      ],
+      "choices": [
+        {
+          "value": false,
+          "label": "False"
+        },
+        {
+          "value": true,
+          "label": "True"
+        }
+      ],
+      "minimum": null,
+      "shown_when": null,
+      "legacy_name": "PhenomeMap_DisableBootstrap",
+      "legacy_description": "PhenomeMap_DisableBootstrap help"
+    },
+    {
+      "key": "max_level",
+      "label": "Maximum level",
+      "description": "Cut the graph below the first level wider than this; 0 keeps every level.",
+      "type": "integer",
+      "widget": "select",
+      "default": 40,
+      "options": [
+        0,
+        10,
+        20,
+        40,
+        60,
+        80,
+        100
+      ],
+      "choices": [
+        {
+          "value": 0,
+          "label": "0"
+        },
+        {
+          "value": 10,
+          "label": "10"
+        },
+        {
+          "value": 20,
+          "label": "20"
+        },
+        {
+          "value": 40,
+          "label": "40"
+        },
+        {
+          "value": 60,
+          "label": "60"
+        },
+        {
+          "value": 80,
+          "label": "80"
+        },
+        {
+          "value": 100,
+          "label": "100"
+        }
+      ],
+      "minimum": null,
+      "shown_when": null,
+      "legacy_name": "PhenomeMap_MaxLevel",
+      "legacy_description": "PhenomeMap_MaxLevel help"
+    },
+    {
+      "key": "min_genes",
+      "label": "Minimum genes",
+      "description": "The fewest genes a node may hold.",
+      "type": "integer",
+      "widget": "select",
+      "default": 1,
+      "options": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        15,
+        20,
+        25
+      ],
+      "choices": [
+        {
+          "value": 1,
+          "label": "1"
+        },
+        {
+          "value": 2,
+          "label": "2"
+        },
+        {
+          "value": 3,
+          "label": "3"
+        },
+        {
+          "value": 4,
+          "label": "4"
+        },
+        {
+          "value": 5,
+          "label": "5"
+        },
+        {
+          "value": 6,
+          "label": "6"
+        },
+        {
+          "value": 7,
+          "label": "7"
+        },
+        {
+          "value": 8,
+          "label": "8"
+        },
+        {
+          "value": 9,
+          "label": "9"
+        },
+        {
+          "value": 10,
+          "label": "10"
+        },
+        {
+          "value": 15,
+          "label": "15"
+        },
+        {
+          "value": 20,
+          "label": "20"
+        },
+        {
+          "value": 25,
+          "label": "25"
+        }
+      ],
+      "minimum": null,
+      "shown_when": null,
+      "legacy_name": "PhenomeMap_MinGenes",
+      "legacy_description": "PhenomeMap_MinGenes help"
+    },
+    {
+      "key": "p_value_threshold",
+      "label": "p-value threshold",
+      "description": "Keep only the links scoring at or below this; 1.0 keeps them all.",
+      "type": "number",
+      "widget": "select",
+      "default": 1.0,
+      "options": [
+        1.0,
+        0.5,
+        0.1,
+        0.05,
+        0.01
+      ],
+      "choices": [
+        {
+          "value": 1.0,
+          "label": "1.0"
+        },
+        {
+          "value": 0.5,
+          "label": "0.5"
+        },
+        {
+          "value": 0.1,
+          "label": "0.10"
+        },
+        {
+          "value": 0.05,
+          "label": "0.05"
+        },
+        {
+          "value": 0.01,
+          "label": "0.01"
+        }
+      ],
+      "minimum": null,
+      "shown_when": null,
+      "legacy_name": "PhenomeMap_p-Value",
+      "legacy_description": "PhenomeMap_p-Value help"
+    },
+    {
+      "key": "use_fdr",
+      "label": "Use FDR",
+      "description": "Derive the link threshold with a Benjamini-Hochberg false discovery rate correction.",
+      "type": "boolean",
+      "widget": "checkbox",
+      "default": false,
+      "options": [
+        false,
+        true
+      ],
+      "choices": [
+        {
+          "value": false,
+          "label": "False"
+        },
+        {
+          "value": true,
+          "label": "True"
+        }
+      ],
+      "minimum": null,
+      "shown_when": null,
+      "legacy_name": "PhenomeMap_UseFDR",
+      "legacy_description": "PhenomeMap_UseFDR help"
+    },
+    {
+      "key": "emphasis_genes",
+      "label": "Emphasis genes",
+      "description": "Gene symbols to highlight in the result, separated by spaces or commas.",
+      "type": "array",
+      "widget": "genes",
+      "default": [],
+      "options": [],
+      "choices": [],
+      "minimum": null,
+      "shown_when": null,
+      "legacy_name": null,
+      "legacy_description": null
+    }
+  ],
+  "triclique": [
+    {
+      "key": "include_homology",
+      "label": "Homology",
+      "description": "Included treats orthologous genes from different species as the same gene, so gene sets from different species can overlap.",
+      "type": "boolean",
+      "widget": "radio",
+      "default": true,
+      "options": [
+        true,
+        false
+      ],
+      "choices": [
+        {
+          "value": true,
+          "label": "Included"
+        },
+        {
+          "value": false,
+          "label": "Excluded"
+        }
+      ],
+      "minimum": null,
+      "shown_when": null,
+      "legacy_name": "TricliqueViewer_Homology",
+      "legacy_description": "TricliqueViewer_Homology help"
+    }
+  ],
+  "upset": [
+    {
+      "key": "include_homology",
+      "label": "Homology",
+      "description": "Included treats orthologous genes from different species as the same gene, so gene sets from different species can overlap.",
+      "type": "boolean",
+      "widget": "radio",
+      "default": true,
+      "options": [
+        true,
+        false
+      ],
+      "choices": [
+        {
+          "value": true,
+          "label": "Included"
+        },
+        {
+          "value": false,
+          "label": "Excluded"
+        }
+      ],
+      "minimum": null,
+      "shown_when": null,
+      "legacy_name": null,
+      "legacy_description": null
+    },
+    {
+      "key": "include_zeros",
+      "label": "Include empty combinations",
+      "description": "Also list the combinations no gene belongs to (legacy: zero-size intersections).",
+      "type": "boolean",
+      "widget": "checkbox",
+      "default": false,
+      "options": [],
+      "choices": [],
+      "minimum": null,
+      "shown_when": null,
+      "legacy_name": null,
+      "legacy_description": null
+    }
+  ]
+}

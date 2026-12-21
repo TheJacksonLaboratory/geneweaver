@@ -8,14 +8,19 @@
     <tr>
       <!-- Sorted by the search, not in the table: results arrive a page at a time (G3-777). -->
       @for (column of columns; track column) {
-        <th [attr.aria-sort]="ariaSort(column.key)">
-          <button type="button" class="sort-header" (click)="toggleSort(column.key)"
-            [attr.aria-label]="'Sort by ' + column.label">
-            {{ column.label }} <i [class]="sortIcon(column.key)" aria-hidden="true"></i>
-          </button>
-        </th>
+        @if (sortable()) {
+          <th [attr.aria-sort]="ariaSort(column.key)">
+            <button type="button" class="sort-header" (click)="toggleSort(column.key)"
+              [attr.aria-label]="'Sort by ' + column.label">
+              {{ column.label }} <i [class]="sortIcon(column.key)" aria-hidden="true"></i>
+            </button>
+          </th>
+        } @else {
+          <th>{{ column.label }}</th>
+        }
       }
-      <th class="w-2rem"></th>
+      <th class="w-2rem"><span class="p-hidden-accessible">Details</span></th>
+      <th class="w-3rem"><span class="p-hidden-accessible">Basket</span></th>
     </tr>
   </ng-template>
   <ng-template pTemplate="body" let-geneset let-columns="columns" let-expanded="expanded">
@@ -67,11 +72,15 @@
           <p-button type="button" pRipple [pRowToggler]="geneset" [text]="true" [rounded]="true" [plain]="true" [icon]="expanded ? 'pi pi-chevron-down' : 'pi pi-chevron-right'" />
         </div>
       </td>
+      <td>
+        <span class="p-column-title">Basket</span>
+        <app-basket-toggle [geneset]="geneset" [compact]="true"></app-basket-toggle>
+      </td>
     </tr>
   </ng-template>
   <ng-template pTemplate="expandedrow" let-geneset>
     <tr>
-      <td colspan="7">
+      <td colspan="8">
         <div class="px-8 pb-4">
           {{ geneset.description }}
         </div>

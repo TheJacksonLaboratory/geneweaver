@@ -575,6 +575,31 @@ class TestNativeTools:
         assert fake.envelope["input"]["min_genes"] == 2
         assert "unrelated" not in fake.envelope["input"]
 
+    @pytest.mark.parametrize(
+        ("given", "expected"),
+        [
+            ("Drd2, th  Comt", ["Drd2", "th", "Comt"]),
+            (["Drd2", " ", "Th"], ["Drd2", "Th"]),
+            (None, []),
+        ],
+    )
+    def test_phenome_map_passes_the_emphasis_genes(
+        self, given, expected, mock_cursor, readable_memberships
+    ):
+        """Typed as one string or sent as a list, as GeneSet Graph takes them (G3-802)."""
+        fake = _FakeAsyncTask(result={"nodes": []})
+        configured, client = _on_asynctask(fake)
+        with configured, client:
+            tool_service.run_tool(
+                mock_cursor,
+                "phenome_map",
+                [1, 2],
+                user=Mock(),
+                parameters={"emphasis_genes": given},
+            )
+
+        assert fake.envelope["input"]["emphasis_genes"] == expected
+
     def test_availability_follows_configuration(self):
         """Availability follows configuration."""
         with patch("geneweaver.api.services.tools.asynctask_configured", return_value=False):

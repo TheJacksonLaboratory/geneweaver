@@ -1,14 +1,27 @@
 <main class="w-full">
   <p-message severity="info" styleClass="gw-banner my-3">
     <div class="flex align-items-center w-full">
-      <div class="ml-2 text-sm">A new search experiment from GeneWeaver.</div>
-      <div class="ml-2 ml-auto text-xs">v{{version}}</div>
+      <!-- Home: the logo and name lead back to the search, from any page. -->
+      <a class="ml-2 home-link flex align-items-center no-underline" routerLink="/"
+        aria-label="Geneweaver, back to search">
+        <img src="geneweaver-logo.png" alt="" class="home-logo" aria-hidden="true">
+        <span class="ml-2 text-lg carrois-gothic-regular">Geneweaver</span>
+      </a>
+      <div class="ml-auto"></div>
+      <!-- The basket (G3-790), with its count, on every page. -->
+      <a class="ml-3 text-xs basket-link white-space-nowrap" routerLink="/basket"
+        [attr.aria-label]="'Basket, ' + basketLabel()">
+        <i class="pi pi-shopping-bag text-xs" aria-hidden="true"></i>
+        Basket <span class="basket-count font-bold">{{ basket.count() }}</span>
+      </a>
       <!-- Sign-in is server-side (the API holds the Auth0 client secret), so these are
       plain links to the API, not client-side auth calls. -->
       @if (session.state$ | async; as state) {
         <!-- Sign-out is a form POST, not a link: the API only accepts it from this site
         (a GET would let any other site sign the user out). -->
         @if (state.authenticated) {
+          <a class="ml-3 text-xs my-projects" routerLink="/projects">Projects</a>
+          <a class="ml-3 text-xs my-groups" routerLink="/groups">Groups</a>
           <a class="ml-3 text-xs my-analyses" routerLink="/analyses">My analyses</a>
           <form class="ml-3 text-xs inline" method="post"
             [action]="session.signOutUrl()">
@@ -24,4 +37,9 @@
     </div>
   </p-message>
   <router-outlet />
+  <footer class="app-footer text-center text-xs text-color-secondary py-3">
+    Geneweaver <span class="app-version">v{{ version }}</span>
+  </footer>
+  <!-- The one toast surface (NotifyService, G3-790): outcomes of actions, never blocking. -->
+  <p-toast position="top-right" />
 </main>
