@@ -94,4 +94,8 @@ CREATE TABLE v3.tool_run_link_reader (
     PRIMARY KEY (run_id, usr_id)
 );
 
+-- The primary key leads with run_id, so without this a user deleted from production.usr would
+-- scan the whole table to cascade.
+CREATE INDEX tool_run_link_reader_usr_id_idx ON v3.tool_run_link_reader (usr_id);
+
 COMMIT;

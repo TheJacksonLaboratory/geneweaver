@@ -24,6 +24,12 @@ RUN = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _sharing_tables_exist(monkeypatch):
+    """The sharing migration is applied, unless a test says otherwise."""
+    monkeypatch.setattr(run_sharing, "_ready", True)
+
+
 def share_rules(
     link_hash: str | None = None,
     owner_groups: set[int] = frozenset({3}),
@@ -227,3 +233,61 @@ def test_a_link_token_is_only_ever_url_safe_characters() -> None:
     for token in ["short", "x" * 129, "a b" * 10, "a/b" * 10]:
         with pytest.raises(ValidationError):
             ShareLink(token=token)
+
+
+# --- Before the migration is applied --------------------------------------------------------
+
+
+@pytest.fixture
+def no_tables(monkeypatch):
+    """A server whose sharing migration has not been applied, not yet checked."""
+    monkeypatch.setattr(run_sharing, "_ready", False)
+    monkeypatch.setattr(run_sharing, "_checked_at", None)
+    return FakeCursor([("to_regclass('v3.tool_run_share')", [{"ready": False}])])
+
+
+def _touched_the_tables(cursor: FakeCursor) -> bool:
+    return any("FROM v3." in text or "INTO v3." in text for text, _ in cursor.executed)
+
+
+def test_without_the_tables_the_owners_runs_are_listed_and_deleted_unshared(no_tables) -> None:
+    """Listing, reading and deleting runs keep working before the migration is applied."""
+    assert run_sharing.shared_run_ids(no_tables, OWNER, [1, 2]) == set()
+    run_sharing.forget(no_tables, OWNER, [1])
+    assert run_sharing.admitted_copy(no_tables, 8, 1) is None
+    assert run_sharing.list_shared_with(no_tables, 8, 25, 0) == {"runs": [], "total": 0}
+
+    assert not _touched_the_tables(no_tables)
+    # Asked once; the answer is kept for a minute.
+    assert sum("to_regclass" in text for text, _ in no_tables.executed) == 1
+
+
+def test_without_the_tables_sharing_is_refused_as_unavailable(no_tables) -> None:
+    """503, so the page says sharing is not available rather than failing."""
+    with pytest.raises(run_sharing.SharingUnavailable) as raised:
+        run_sharing.save(no_tables, OWNER, RUN, [], [], True, False)
+    assert raised.value.status_code == 503
+    with pytest.raises(run_sharing.SharingUnavailable):
+        run_sharing.sharing(no_tables, OWNER, 1)
+    with pytest.raises(run_sharing.SharingUnavailable):
+        run_sharing.redeem_link(no_tables, 8, "t" * 43)
+    assert not _touched_the_tables(no_tables)
+
+
+def test_the_tables_are_looked_for_again_a_minute_later_and_then_kept(
+    no_tables, monkeypatch
+) -> None:
+    """Applying the migration needs no restart; once found, they are never looked for again."""
+    clock = [1000.0]
+    monkeypatch.setattr(run_sharing.time, "monotonic", lambda: clock[0])
+    assert run_sharing.ready(no_tables) is False
+
+    no_tables.rules = [("to_regclass('v3.tool_run_share')", [{"ready": True}])]
+    clock[0] += run_sharing.READY_RECHECK_SECONDS - 1
+    assert run_sharing.ready(no_tables) is False
+    clock[0] += 1
+    assert run_sharing.ready(no_tables) is True
+    clock[0] += 3600
+    assert run_sharing.ready(no_tables) is True
+
+    assert sum("to_regclass" in text for text, _ in no_tables.executed) == 2

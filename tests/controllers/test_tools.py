@@ -913,15 +913,18 @@ def test_a_share_link_is_redeemed_from_the_body(client) -> None:
     assert redeem.call_args.args[2] == token
 
 
-@pytest.mark.parametrize(("raised", "expected"), [("sign_in", 401), ("gone", 404)])
+@pytest.mark.parametrize(
+    ("raised", "expected"), [("sign_in", 401), ("gone", 404), ("not_set_up", 503)]
+)
 def test_a_share_link_that_does_not_work_is_refused(client, raised, expected) -> None:
-    """Signed out, or the link was turned off or replaced."""
-    from geneweaver.api.services import access
+    """Signed out, the link was turned off or replaced, or sharing is not set up here."""
+    from geneweaver.api.services import access, run_sharing
     from geneweaver.api.services import tools as tool_service
 
     errors = {
         "sign_in": tool_service.SignInRequired("sign in"),
         "gone": access.NotFound("link gone"),
+        "not_set_up": run_sharing.SharingUnavailable("not yet"),
     }
     with patch(f"{RUNS}.redeem_link", side_effect=errors[raised]):
         response = client.post("/api/tools/shared-links/redeem", json={"token": "t" * 43})

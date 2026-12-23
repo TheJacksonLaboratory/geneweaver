@@ -14,11 +14,19 @@ from geneweaver.tools.abba.identity import sign
 
 from geneweaver.api.core.exceptions import UnauthorizedException
 from geneweaver.api.services import abba as abba_service
+from geneweaver.api.services import run_sharing
 from geneweaver.api.services import tool_runs as service
 from geneweaver.api.services.asynctask import AsyncTaskError, RunState
 from geneweaver.api.services.run_record import RunRecord
 from geneweaver.api.services.tools import SignInRequired, ToolRequestError, ToolRunPending
 from tests.services.fake_cursor import FakeCursor
+
+
+@pytest.fixture(autouse=True)
+def _sharing_tables_exist(monkeypatch):
+    """The sharing migration is applied, unless a test says otherwise."""
+    monkeypatch.setattr(run_sharing, "_ready", True)
+
 
 NOW = datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc)
 OURS = "ats:GeneWeaverTools:"

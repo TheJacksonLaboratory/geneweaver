@@ -7,8 +7,12 @@ schema and are numbered in their own series, separate from legacy's `legacy/migr
 - Number each file `NNN-short-name.sql`, in order, and never edit one an environment has
   already applied: add the next number (see `CLAUDE.md`).
 - Run each as the role the API connects as, or grant that role what the file's header says.
-- Apply them by hand with `psql -v ON_ERROR_STOP=1 -f <file>`, before deploying the API that
-  needs them.
+- **No release workflow applies them.** `release.yml` builds and deploys the API image only, as
+  legacy's migrations are applied by hand too. Apply each one per environment with
+  `psql -v ON_ERROR_STOP=1 -f <file>`, ideally before the API that needs it reaches that
+  environment.
+- Code that needs a v3 table should keep working without it, so a release that reaches an
+  environment first does no harm (see `run_sharing.ready`).
 
 | File | What it adds | Ticket |
 |---|---|---|

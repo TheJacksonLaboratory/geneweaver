@@ -24,12 +24,18 @@ replace it, which shuts out everyone who opened the old one. Tokens are never lo
 never travel in a URL to the API: the page reads one from its own URL's fragment, which the
 browser does not send, and posts it.
 
+**Before its migration is applied** (``db/v3/001-tool-run-sharing.sql``), the API still works:
+`ready` finds no tables, so listing, reading and deleting the owner's runs skip sharing, nothing
+is shared with anyone, and the sharing routes answer 503 (`SharingUnavailable`). The check is
+one query, repeated at most once a minute until the tables appear, then never again.
+
 Every query is parameterised.
 """
 
 import hashlib
 import json
 import secrets
+import time
 from collections.abc import Iterable
 from typing import Any
 
@@ -51,6 +57,41 @@ def hash_token(token: str) -> str:
 def new_token() -> str:
     """A fresh share-link token."""
     return secrets.token_urlsafe(LINK_TOKEN_BYTES)
+
+
+class SharingUnavailable(access.AccessError):
+    """The sharing tables do not exist yet: their migration has not been applied here."""
+
+    status_code = 503
+
+
+#: Seconds between looks for the sharing tables while they are missing.
+READY_RECHECK_SECONDS = 60
+_ready = False
+_checked_at: float | None = None
+
+
+def ready(cursor: Cursor) -> bool:
+    """Whether the sharing tables exist. Once they do, the answer is kept and never asked again."""
+    global _ready, _checked_at
+    if _ready:
+        return True
+    now = time.monotonic()
+    if _checked_at is not None and now - _checked_at < READY_RECHECK_SECONDS:
+        return False
+    cursor.execute("SELECT to_regclass('v3.tool_run_share') IS NOT NULL AS ready")
+    row = cursor.fetchone()
+    _checked_at = now
+    _ready = bool(row and row["ready"])
+    return _ready
+
+
+def require_ready(cursor: Cursor) -> None:
+    """Refuse a sharing request where the sharing tables do not exist yet."""
+    if not ready(cursor):
+        raise SharingUnavailable(
+            "Sharing analyses is not available on this server yet. Try again later."
+        )
 
 
 #: The owner's name, from ``production.usr`` aliased ``o``.
@@ -77,6 +118,8 @@ def admitted_copy(cursor: Cursor, uid: int, run_id: int) -> dict[str, Any] | Non
 
     None also for the user's own run: its owner reads it from AsyncTask, live.
     """
+    if not ready(cursor):
+        return None
     cursor.execute(
         "SELECT s.run_id, s.usr_id, s.tool, s.name, s.geneset_ids, s.request, s.result,"
         " s.run_created, s.shared_at, " + _OWNER_NAME + " FROM v3.tool_run_share s"
@@ -90,7 +133,7 @@ def admitted_copy(cursor: Cursor, uid: int, run_id: int) -> dict[str, Any] | Non
 def shared_run_ids(cursor: Cursor, uid: int, run_ids: Iterable[int]) -> set[int]:
     """Which of the owner's runs are shared with anyone."""
     ids = sorted(set(run_ids))
-    if not ids:
+    if not ids or not ready(cursor):
         return set()
     cursor.execute(
         "SELECT run_id FROM v3.tool_run_share"
@@ -103,11 +146,10 @@ def shared_run_ids(cursor: Cursor, uid: int, run_ids: Iterable[int]) -> set[int]
 def forget(cursor: Cursor, uid: int, run_ids: Iterable[int]) -> None:
     """Delete the owner's copies of these runs, and every share of them; commits."""
     ids = sorted(set(run_ids))
-    if not ids:
+    if not ids or not ready(cursor):
         return
     cursor.execute(
-        "DELETE FROM v3.tool_run_share"
-        " WHERE usr_id = %(uid)s AND run_id = ANY(%(ids)s::bigint[])",
+        "DELETE FROM v3.tool_run_share WHERE usr_id = %(uid)s AND run_id = ANY(%(ids)s::bigint[])",
         {"uid": uid, "ids": ids},
     )
     cursor.connection.commit()
@@ -119,6 +161,8 @@ def list_shared_with(cursor: Cursor, uid: int, limit: int, offset: int) -> dict[
     Runs opened only by link are not listed: a link is for opening, not a share with them.
     Newest share first.
     """
+    if not ready(cursor):
+        return {"runs": [], "total": 0}
     direct = (
         "EXISTS (SELECT 1 FROM v3.tool_run_share_usr su"
         " WHERE su.run_id = s.run_id AND su.usr_id = %(uid)s)"
@@ -171,6 +215,7 @@ def _count_shared_with(cursor: Cursor, uid: int) -> int:
 
 def sharing(cursor: Cursor, uid: int, run_id: int) -> dict[str, Any]:
     """Whom the owner's run is shared with: groups, users, and whether it has a link."""
+    require_ready(cursor)
     cursor.execute(
         "SELECT shared_at, link_token_hash IS NOT NULL AS link FROM v3.tool_run_share"
         " WHERE run_id = %(run)s AND usr_id = %(uid)s",
@@ -263,7 +308,9 @@ def save(
     :return: The new link's token, if one was made -- the only time it is ever shown.
     :raises access.Forbidden: a group the owner is not in.
     :raises access.NotFound: a group or email that does not exist.
+    :raises SharingUnavailable: the sharing tables do not exist yet.
     """
+    require_ready(cursor)
     run_id = run["run_id"]
     # A row under this run id from before an AsyncTask reset is another run's: drop it.
     cursor.execute(
@@ -309,18 +356,14 @@ def save(
     _existing_groups(cursor, group_ids)
     user_ids = sorted(set(_users_by_email(cursor, emails).values()) - {uid})
 
-    cursor.execute(
-        "DELETE FROM v3.tool_run_share_grp WHERE run_id = %(run)s", {"run": run_id}
-    )
+    cursor.execute("DELETE FROM v3.tool_run_share_grp WHERE run_id = %(run)s", {"run": run_id})
     if group_ids:
         cursor.execute(
             "INSERT INTO v3.tool_run_share_grp (run_id, grp_id)"
             " SELECT %(run)s, grp_id FROM unnest(%(ids)s::integer[]) AS grp_id",
             {"run": run_id, "ids": group_ids},
         )
-    cursor.execute(
-        "DELETE FROM v3.tool_run_share_usr WHERE run_id = %(run)s", {"run": run_id}
-    )
+    cursor.execute("DELETE FROM v3.tool_run_share_usr WHERE run_id = %(run)s", {"run": run_id})
     if user_ids:
         cursor.execute(
             "INSERT INTO v3.tool_run_share_usr (run_id, usr_id)"
@@ -338,8 +381,7 @@ def save(
         link_hash = None
     if link_hash != stored["link_token_hash"]:
         cursor.execute(
-            "UPDATE v3.tool_run_share SET link_token_hash = %(hash)s"
-            " WHERE run_id = %(run)s",
+            "UPDATE v3.tool_run_share SET link_token_hash = %(hash)s WHERE run_id = %(run)s",
             {"hash": link_hash, "run": run_id},
         )
         # Readers of the old link are shut out by the hash already; drop their rows too.
@@ -358,6 +400,7 @@ def redeem_link(cursor: Cursor, uid: int, token: str) -> int:
 
     :raises access.NotFound: no run has this link -- never had, turned off, or replaced.
     """
+    require_ready(cursor)
     token_hash = hash_token(token)
     cursor.execute(
         "SELECT run_id, usr_id FROM v3.tool_run_share WHERE link_token_hash = %(hash)s",
