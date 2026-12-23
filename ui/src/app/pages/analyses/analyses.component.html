@@ -81,6 +81,9 @@
           </td>
           <td>
             <p-tag [value]="statusTag(run).value" [severity]="statusTag(run).severity" />
+            @if (run.shared) {
+              <p-tag value="Shared" severity="secondary" icon="pi pi-users" styleClass="ml-1 shared-tag" />
+            }
             @if (run.problem) {
               <small class="block mt-1 text-color-secondary run-problem">{{ run.problem }}</small>
             }
@@ -101,9 +104,11 @@
                   [runId]="run.run_id"
                   [tool]="run.tool"
                   [canRerun]="run.can_rerun"
+                  [canShare]="true"
                   [showRunId]="false"
                   [rerunning]="busy.has(run.run_id)"
                   (rerun)="rerun(run)"
+                  (share)="share(run)"
                 />
               } @else if (run.can_rerun) {
                 <p-button
@@ -141,4 +146,91 @@
       </ng-template>
     </p-table>
   </p-card>
+
+  @if (session.authenticated) {
+    <p-card header="Shared with me" styleClass="mt-3 shared-analyses">
+      <p class="mt-0 text-color-secondary">
+        Analyses other people shared with you or with your groups. You can open, download and rerun
+        them as your own analysis; only their owner can change or delete them.
+      </p>
+      @if (sharedError) {
+        <p-message severity="error" icon="pi pi-times-circle" [text]="sharedError" styleClass="w-full mb-3" />
+      }
+      <p-table
+        [value]="sharedRuns"
+        [lazy]="true"
+        [lazyLoadOnInit]="false"
+        [paginator]="sharedTotal > rowsPerPage"
+        [rows]="rowsPerPage"
+        [first]="sharedFirst"
+        [totalRecords]="sharedTotal"
+        [loading]="sharedLoading"
+        (onLazyLoad)="onSharedPage($event)"
+        dataKey="run_id"
+        styleClass="p-datatable-sm"
+      >
+        <ng-template pTemplate="header">
+          <tr>
+            <th style="width: 11rem">Shared</th>
+            <th>Analysis</th>
+            <th>Gene sets</th>
+            <th style="width: 14rem">From</th>
+            <th style="width: 22rem">Actions</th>
+          </tr>
+        </ng-template>
+        <ng-template pTemplate="body" let-run>
+          <tr class="shared-run-row" [attr.data-run-id]="run.run_id">
+            <td>{{ run.shared_at | date: 'yyyy-MM-dd HH:mm' }}</td>
+            <td>
+              <strong>{{ toolLabel(run.tool) }}</strong>
+              @if (run.name) {
+                <small class="block text-color-secondary">{{ run.name }}</small>
+              }
+            </td>
+            <td>
+              @for (id of run.geneset_ids; track id; let last = $last) {
+                <a [routerLink]="['/geneset', id]">GS{{ id }}</a>{{ last ? '' : ', ' }}
+              }
+            </td>
+            <td>
+              {{ run.owner_name || 'Another user' }}
+              <small class="block text-color-secondary">to {{ sharedVia(run) }}</small>
+            </td>
+            <td>
+              <div class="flex flex-wrap align-items-center gap-2">
+                <p-button label="Open" icon="pi pi-external-link" size="small" [outlined]="true" (onClick)="open(run)" />
+                <app-run-actions
+                  [runId]="run.run_id"
+                  [tool]="run.tool"
+                  [canRerun]="run.can_rerun"
+                  rerunLabel="Rerun as mine"
+                  [showRunId]="false"
+                  [rerunning]="busy.has(run.run_id)"
+                  (rerun)="rerun(run)"
+                />
+              </div>
+            </td>
+          </tr>
+        </ng-template>
+        <ng-template pTemplate="emptymessage">
+          <tr>
+            <td colspan="5">
+              @if (!sharedLoading && !sharedError) {
+                Nothing is shared with you yet.
+              }
+            </td>
+          </tr>
+        </ng-template>
+      </p-table>
+    </p-card>
+  }
+
+  @if (sharing) {
+    <app-share-run
+      [runId]="sharing.run_id"
+      [title]="toolLabel(sharing.tool) + ' run ' + sharing.run_id"
+      [(visible)]="sharingOpen"
+      (sharedChange)="onShared($event)"
+    />
+  }
 </div>

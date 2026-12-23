@@ -733,7 +733,7 @@ def test_a_run_is_deleted(client) -> None:
 
     assert response.status_code == 200
     assert response.json()["object"] == {"deleted": 5}
-    assert delete.call_args.args[1] == 5
+    assert delete.call_args.args[2] == 5
 
 
 def test_old_runs_are_deleted_in_bulk(client) -> None:
@@ -742,7 +742,7 @@ def test_old_runs_are_deleted_in_bulk(client) -> None:
         response = client.delete("/api/tools/runs?older_than_days=30")
 
     assert response.json()["object"] == {"deleted": 3}
-    assert delete.call_args.args[1] == 30
+    assert delete.call_args.args[2] == 30
     assert client.delete("/api/tools/runs").status_code == 422
     assert client.delete("/api/tools/runs?older_than_days=0").status_code == 422
 
@@ -825,3 +825,110 @@ def test_a_download_that_cannot_be_given_is_refused(client, run, query, expected
     """Not finished yet, or a format the tool does not offer."""
     with patch(f"{RUNS}.read_run", return_value=run):
         assert client.get(f"/api/tools/runs/5/download?{query}").status_code == expected
+
+
+# --- sharing (G3-845) ---------------------------------------------------------------------
+
+
+def test_runs_shared_with_you_are_listed_not_taken_for_a_run_id(client) -> None:
+    """`/runs/shared` is its own route, declared before `/runs/{run_id}`."""
+    listing = {"runs": [], "total": 0}
+    with patch(f"{RUNS}.list_shared", return_value=listing) as list_shared:
+        response = client.get("/api/tools/runs/shared?limit=5")
+
+    assert response.status_code == 200
+    assert response.json()["object"] == listing
+    assert list_shared.call_args.kwargs == {"limit": 5, "offset": 0}
+
+
+def test_a_share_reaches_the_service_as_sent(client) -> None:
+    """Groups, emails and the link options; the answer, link token included, as is."""
+    answer = {"run_id": 5, "groups": [], "users": [], "link": True, "link_token": "tok"}
+    with patch(f"{RUNS}.share_run", return_value=answer) as share:
+        response = client.put(
+            "/api/tools/runs/5/sharing",
+            json={"group_ids": [3], "user_emails": ["A@b.org"], "link": True},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["object"] == answer
+    assert share.call_args.args[2:] == (5, [3], ["a@b.org"])
+    assert share.call_args.kwargs == {"link": True, "replace_link": False}
+
+
+@pytest.mark.parametrize(
+    ("raised", "expected"),
+    [
+        ("not_shareable", 409),
+        ("not_readable", 409),
+        ("not_your_group", 403),
+        ("no_such_email", 404),
+        ("not_your_run", 403),
+        ("sign_in", 401),
+    ],
+)
+def test_sharing_maps_each_refusal(client, raised, expected) -> None:
+    """Not completed or too large; a group not yours; an unknown email; not your run."""
+    from geneweaver.api.services import access
+    from geneweaver.api.services import tool_runs as run_service
+    from geneweaver.api.services import tools as tool_service
+    from geneweaver.api.services.asynctask import AsyncTaskError
+
+    errors = {
+        "not_shareable": run_service.RunNotShareable("running"),
+        "not_readable": run_service.RunNotReadable("cannot check"),
+        "not_your_group": access.Forbidden("not a member"),
+        "no_such_email": access.NotFound("no user"),
+        "not_your_run": AsyncTaskError("Unauthorized.", status_code=403),
+        "sign_in": tool_service.SignInRequired("sign in"),
+    }
+    with patch(f"{RUNS}.share_run", side_effect=errors[raised]):
+        response = client.put("/api/tools/runs/5/sharing", json={"group_ids": [3]})
+    assert response.status_code == expected
+
+
+def test_a_share_with_unknown_fields_is_refused(client) -> None:
+    """The body is exact: a typo is not silently ignored."""
+    assert client.put("/api/tools/runs/5/sharing", json={"groups": [3]}).status_code == 422
+
+
+def test_whom_a_run_is_shared_with_is_read(client) -> None:
+    """The owner's view of a run's sharing."""
+    answer = {"run_id": 5, "groups": [{"id": 3, "name": "Lab"}], "users": [], "link": False}
+    with patch(f"{RUNS}.get_sharing", return_value=answer):
+        response = client.get("/api/tools/runs/5/sharing")
+
+    assert response.status_code == 200
+    assert response.json()["object"] == answer
+
+
+def test_a_share_link_is_redeemed_from_the_body(client) -> None:
+    """The token travels in the body, never the URL; the run's id comes back."""
+    token = "t" * 43
+    with patch(f"{RUNS}.redeem_link", return_value={"run_id": 5}) as redeem:
+        response = client.post("/api/tools/shared-links/redeem", json={"token": token})
+
+    assert response.status_code == 200
+    assert response.json()["object"] == {"run_id": 5}
+    assert redeem.call_args.args[2] == token
+
+
+@pytest.mark.parametrize(("raised", "expected"), [("sign_in", 401), ("gone", 404)])
+def test_a_share_link_that_does_not_work_is_refused(client, raised, expected) -> None:
+    """Signed out, or the link was turned off or replaced."""
+    from geneweaver.api.services import access
+    from geneweaver.api.services import tools as tool_service
+
+    errors = {
+        "sign_in": tool_service.SignInRequired("sign in"),
+        "gone": access.NotFound("link gone"),
+    }
+    with patch(f"{RUNS}.redeem_link", side_effect=errors[raised]):
+        response = client.post("/api/tools/shared-links/redeem", json={"token": "t" * 43})
+    assert response.status_code == expected
+
+
+def test_a_malformed_link_token_is_refused(client) -> None:
+    """Only what a link can hold."""
+    response = client.post("/api/tools/shared-links/redeem", json={"token": "../etc"})
+    assert response.status_code == 422

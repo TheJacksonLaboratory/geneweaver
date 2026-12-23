@@ -51,4 +51,23 @@ describe('RunActionsComponent', () => {
     const rerun = Array.from(host().querySelectorAll('button')).find((b) => b.textContent?.includes('Rerun'));
     expect(rerun?.disabled).toBe(true);
   });
+
+  it('offers Share only where asked, and says so when pressed', async () => {
+    await create({ runId: 12, tool: 'upset' });
+    expect(host().querySelector('[aria-label="Share this analysis"]')).toBeNull();
+
+    fixture.componentRef.setInput('canShare', true);
+    fixture.detectChanges();
+    const asked: unknown[] = [];
+    component.share.subscribe(() => asked.push(true));
+    (host().querySelector('[aria-label="Share this analysis"]') as HTMLButtonElement).click();
+
+    expect(asked).toHaveLength(1);
+  });
+
+  it('names Rerun as the page asks', async () => {
+    await create({ runId: 12, tool: 'upset', rerunLabel: 'Rerun as mine' });
+
+    expect(host().textContent).toContain('Rerun as mine');
+  });
 });

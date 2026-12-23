@@ -25,6 +25,11 @@ guarantees cannot be taken on trust:
 Reading a result re-checks access (G3-736): the caller must still be able to read the run's
 input gene sets, and gene sets named in an ABBA or Similar gene sets result that the caller
 can no longer read are withheld.
+
+**Shared runs** (G3-845): AsyncTask lets no one but a run's owner read it, so a run its owner
+shares is copied into the database (`run_sharing`), and the users it is shared with read the
+copy -- through the same endpoints, with the same access check on *their* gene-set access. They
+may download it and rerun it as their own run; only its owner may delete or share it.
 """
 
 import logging
@@ -40,6 +45,7 @@ from pydantic import ValidationError
 
 from geneweaver.api.core.config import settings
 from geneweaver.api.schemas.auth import User
+from geneweaver.api.services import run_sharing
 from geneweaver.api.services.abba import verified_seed_genesets
 from geneweaver.api.services.asynctask import (
     COMPLETED,
@@ -88,6 +94,17 @@ class RunNotRerunnable(Exception):
 
 class RunNotReadable(Exception):
     """The run's gene sets cannot be found, so access to its result cannot be checked (409)."""
+
+
+class RunNotShareable(Exception):
+    """The run cannot be shared as it is: not completed, or its result too large (409)."""
+
+
+def _caller_id(user: User | None) -> int | None:
+    """The signed-in caller's GeneWeaver id, or None for an anonymous one."""
+    if user is None or user.id is None:
+        return None
+    return user.id
 
 
 def is_geneweaver_run(workflow_id: object) -> bool:
@@ -244,13 +261,18 @@ def _delete_all(
 
 
 def list_runs(
-    user: User | None, limit: int = 25, offset: int = 0, now: datetime | None = None
+    open_cursor: OpenCursor,
+    user: User | None,
+    limit: int = 25,
+    offset: int = 0,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     """The caller's tool runs, newest first, one page of them.
 
     Runs older than ``TOOL_RUN_RETENTION_DAYS`` are deleted first, as the caller: at most
     ``TOOL_RUN_EXPIRY_BATCH``, oldest first, within ``TOOL_RUN_EXPIRY_SECONDS``. Any left
-    over stay listed, counted in ``expiring``, and go on a later listing.
+    over stay listed, counted in ``expiring``, and go on a later listing. An expired run's
+    shared copy goes with it. Each run says whether it is ``shared``.
 
     :return: ``{runs, total, expired, expiring, retention_days}``.
     """
@@ -269,6 +291,9 @@ def list_runs(
             limit=settings.TOOL_RUN_EXPIRY_BATCH,
             deadline=time.monotonic() + settings.TOOL_RUN_EXPIRY_SECONDS,
         )
+    if expired:
+        with open_cursor() as cursor:
+            run_sharing.forget(cursor, user.id, expired)
     runs = [run for run in runs if run["id"] not in expired]
     inputs = {
         item["id"]: item
@@ -282,8 +307,10 @@ def list_runs(
 
     runs.sort(key=newest_first, reverse=True)
     page = runs[offset : offset + limit]
+    with open_cursor() as cursor:
+        shared = run_sharing.shared_run_ids(cursor, user.id, [run["id"] for run in page])
     return {
-        "runs": [_summary(run, inputs, now) for run in page],
+        "runs": [{**_summary(run, inputs, now), "shared": run["id"] in shared} for run in page],
         "total": len(runs),
         "expired": len(expired),
         "expiring": len(old) - len(expired),
@@ -302,21 +329,30 @@ def _our_run(client: AsyncTaskClient, run_id: int):
     return state
 
 
-def delete_run(user: User | None, run_id: int) -> None:
+def delete_run(open_cursor: OpenCursor, user: User | None, run_id: int) -> None:
     """Delete one of the caller's runs, stopping it first if it is still running.
+
+    Its shared copy goes first: if AsyncTask then fails, the run is left unshared rather
+    than deleted but still readable by the people it was shared with.
 
     :raises RunNotFound: If it is not a GeneWeaver tool run.
     """
     client = client_for(user)
     state = _our_run(client, run_id)
+    with open_cursor() as cursor:
+        run_sharing.forget(cursor, user.id, [run_id])
     _remove(client, run_id, state.status)
 
 
-def delete_runs_older_than(user: User | None, days: int, now: datetime | None = None) -> int:
+def delete_runs_older_than(
+    open_cursor: OpenCursor, user: User | None, days: int, now: datetime | None = None
+) -> int:
     """Delete every run of the caller's started more than ``days`` days ago; how many."""
     now = now or datetime.now(timezone.utc)
     client = client_for(user)
     old = _older_than(_our_runs(client), now - timedelta(days=days))
+    with open_cursor() as cursor:
+        run_sharing.forget(cursor, user.id, [run["id"] for run in old])
     return len(_delete_all(client, old, strict=True))
 
 
@@ -407,10 +443,78 @@ def _consistent_record(run_input: dict[str, Any]) -> RunRecord | None:
     return record
 
 
+def _run_genesets(
+    run_input: dict[str, Any],
+) -> tuple[str | None, RunRecord | None, list[int] | None]:
+    """A run's tool, its record, and every gene set a reader must be able to read.
+
+    Every gene set either the envelope or the record names. The envelope's cannot be edited;
+    the record's can, by the run's owner, so it may add gene sets to check but never stand in
+    for the envelope's. ABBA's envelope is the only proof of its seed gene sets (the record
+    can be cleared), so without it the gene sets are unknown (None).
+    """
+    record = _consistent_record(run_input)
+    tool, shown = _from_envelope(run_input.get("values"))
+    tool = tool or (record.tool if record else None)
+    if shown is None and (record is None or tool == "abba"):
+        return tool, record, None
+    return tool, record, sorted(set(shown or []) | set(record.geneset_ids if record else []))
+
+
+def _shared_copy(
+    open_cursor: OpenCursor, user: User | None, run_id: int, refusal: AsyncTaskError
+) -> dict:
+    """The copy of another user's run shared with the caller, once AsyncTask has refused it.
+
+    AsyncTask is asked first, so that an owner -- polling a running run, say -- needs no
+    database connection; only a run it refuses (403, or 404 for one deleted there) is looked
+    for among the copies shared with the caller.
+
+    :raises AsyncTaskError: AsyncTask's refusal, if no copy is shared with the caller.
+    """
+    uid = _caller_id(user)
+    if refusal.status_code not in (403, 404) or uid is None:
+        raise refusal
+    with open_cursor() as cursor:
+        copy = run_sharing.admitted_copy(cursor, uid, run_id)
+    if copy is None:
+        raise refusal
+    return copy
+
+
+def _read_copy(open_cursor: OpenCursor, user: User | None, copy: dict) -> dict[str, Any]:
+    """A shared run, from its copy, checked against the *caller's* gene-set access."""
+    tool = copy["tool"]
+    with open_cursor() as cursor:
+        _gate_geneset_access(cursor, user, list(copy["geneset_ids"]))
+        result, withheld = _withhold_unreadable(cursor, user, tool, copy["result"])
+    created = copy["run_created"]
+    return {
+        "run_id": copy["run_id"],
+        "tool": tool,
+        "geneset_ids": list(copy["geneset_ids"]),
+        "status": COMPLETED,
+        "stalled": False,
+        "problem": None,
+        "workflow_id": None,
+        "created": created.isoformat() if isinstance(created, datetime) else created,
+        "can_rerun": copy["request"] is not None,
+        "is_owner": False,
+        "shared_by": copy["owner_name"] or None,
+        "withheld_genesets": withheld,
+        "result": result,
+    }
+
+
 def read_run(
     open_cursor: OpenCursor, user: User | None, run_id: int, now: datetime | None = None
 ) -> dict[str, Any]:
     """A run's status, and its result once complete and still readable by the caller.
+
+    The caller's own run is read from AsyncTask. Another user's run, which AsyncTask refuses,
+    is read from its copy (`run_sharing`) if it has been shared with the caller, with
+    ``is_owner`` false and ``shared_by`` naming its owner; anyone else gets AsyncTask's own
+    refusal (403).
 
     :raises RunNotFound: If it is not a GeneWeaver tool run.
     :raises UnauthorizedException: If the caller can no longer read one of its gene sets.
@@ -418,19 +522,11 @@ def read_run(
     """
     now = now or datetime.now(timezone.utc)
     client = client_for(user)
-    state = _our_run(client, run_id)
-    run_input = client.get_run_input(run_id)
-    record = _consistent_record(run_input)
-    tool, shown = _from_envelope(run_input.get("values"))
-    tool = tool or (record.tool if record else None)
-    # Every gene set either names. The envelope's cannot be edited; the record's can, by the
-    # run's owner, so it may add gene sets to check but never stand in for the envelope's.
-    # ABBA's envelope is the only proof of its seed gene sets (the record can be cleared),
-    # so without it the gene sets are unknown.
-    if shown is None and (record is None or tool == "abba"):
-        geneset_ids = None
-    else:
-        geneset_ids = sorted(set(shown or []) | set(record.geneset_ids if record else []))
+    try:
+        state = _our_run(client, run_id)
+    except AsyncTaskError as refusal:
+        return _read_copy(open_cursor, user, _shared_copy(open_cursor, user, run_id, refusal))
+    tool, record, geneset_ids = _run_genesets(client.get_run_input(run_id))
     stalled, problem = run_problem(state.status, state.init_time, now)
     body: dict[str, Any] = {
         "run_id": state.run_id,
@@ -442,6 +538,8 @@ def read_run(
         "workflow_id": state.workflow_id,
         "created": state.init_time,
         "can_rerun": record is not None,
+        "is_owner": True,
+        "shared_by": None,
         "withheld_genesets": 0,
         "result": None,
     }
@@ -468,6 +566,9 @@ def rerun(open_cursor: OpenCursor, user: User | None, run_id: int) -> dict[str, 
     contents, may have changed -- and ABBA and Similar gene sets are signed again, as their
     signed identity expires. Answers as the run endpoints do.
 
+    A run shared with the caller is rerun from its copy's request, as the caller: the new run
+    is theirs, checked against their own access, and the original is not touched.
+
     :raises RunNotFound: If it is not a GeneWeaver tool run.
     :raises RunNotRerunnable: If the run kept no record of its request.
     :raises ToolRequestError: If the recorded request no longer validates.
@@ -480,8 +581,18 @@ def rerun(open_cursor: OpenCursor, user: User | None, run_id: int) -> dict[str, 
     from geneweaver.api.services import similar_genesets as similar_service
 
     client = client_for(user)
-    _our_run(client, run_id)
-    record = _consistent_record(client.get_run_input(run_id))
+    try:
+        _our_run(client, run_id)
+        record = _consistent_record(client.get_run_input(run_id))
+    except AsyncTaskError as refusal:
+        copy = _shared_copy(open_cursor, user, run_id, refusal)
+        record = (
+            RunRecord(
+                tool=copy["tool"], geneset_ids=list(copy["geneset_ids"]), request=copy["request"]
+            )
+            if isinstance(copy["request"], dict)
+            else None
+        )
     if record is None:
         raise RunNotRerunnable(
             f"Run {run_id} was submitted before runs recorded their request, so it cannot be "
@@ -515,3 +626,129 @@ def rerun(open_cursor: OpenCursor, user: User | None, run_id: int) -> dict[str, 
         pending.body["rerun_of"] = run_id
         raise
     return {**output, "rerun_of": run_id}
+
+
+# --- Sharing (G3-845) ---------------------------------------------------------------------
+
+
+def _owner_id(user: User | None) -> int:
+    """The signed-in caller's id; sharing needs one.
+
+    :raises SignInRequired: If the caller is anonymous.
+    """
+    uid = _caller_id(user)
+    if uid is None:
+        raise SignInRequired("Sign in to share your analyses.")
+    return uid
+
+
+def get_sharing(open_cursor: OpenCursor, user: User | None, run_id: int) -> dict[str, Any]:
+    """Whom one of the caller's runs is shared with.
+
+    Its owner only: AsyncTask's owner check is asked first, and refuses anyone else (403).
+
+    :raises RunNotFound: If it is not a GeneWeaver tool run.
+    """
+    uid = _owner_id(user)
+    client = client_for(user)
+    _our_run(client, run_id)
+    with open_cursor() as cursor:
+        return run_sharing.sharing(cursor, uid, run_id)
+
+
+def share_run(
+    open_cursor: OpenCursor,
+    user: User | None,
+    run_id: int,
+    group_ids: list[int],
+    emails: list[str],
+    link: bool = False,
+    replace_link: bool = False,
+) -> dict[str, Any]:
+    """Share one of the caller's completed runs with exactly these groups and users.
+
+    Its result and request are read from AsyncTask as the owner and copied (`run_sharing`),
+    so the people it is shared with can read it. Sharing with no one and no link makes it
+    private again, deleting the copy. The owner must still be able to read the run's gene
+    sets, as they must to read it.
+
+    :return: Whom it is shared with; ``link_token`` once, when a link was made (the only time
+        it is shown); and ``unreadable``, recipients who cannot read all its gene sets.
+    :raises RunNotFound: If it is not a GeneWeaver tool run.
+    :raises RunNotShareable: If it has not completed, or its result is too large to keep.
+    :raises RunNotReadable: If its gene sets cannot be found, so readers cannot be checked.
+    :raises access.AccessError: A group the owner is not in, or a group or email that does
+        not exist.
+    """
+    uid = _owner_id(user)
+    client = client_for(user)
+    state = _our_run(client, run_id)
+    if not group_ids and not emails and not link:
+        with open_cursor() as cursor:
+            run_sharing.forget(cursor, uid, [run_id])
+            return {**run_sharing.sharing(cursor, uid, run_id), "link_token": None}
+    if state.status != COMPLETED:
+        raise RunNotShareable(
+            f"Run {run_id} is {state.status}; only a completed run can be shared."
+        )
+    run_input = client.get_run_input(run_id)
+    tool, record, geneset_ids = _run_genesets(run_input)
+    if geneset_ids is None or tool is None:
+        raise RunNotReadable(
+            f"Run {run_id} does not show which gene sets it was run on -- it was submitted "
+            "before runs recorded them -- so the access of the people it would be shared "
+            "with cannot be checked. Run the analysis again, and share the new run."
+        )
+    result = client.get_result(run_id)
+    size = run_sharing.result_size(result)
+    if size > settings.TOOL_RUN_SHARE_MAX_BYTES:
+        raise RunNotShareable(
+            f"Run {run_id}'s result is {size / 1_000_000:.1f} MB, more than the "
+            f"{settings.TOOL_RUN_SHARE_MAX_BYTES / 1_000_000:.0f} MB that can be shared. "
+            "Download it and share the file instead."
+        )
+    copy = {
+        "run_id": run_id,
+        "workflow_id": state.workflow_id,
+        "tool": tool,
+        "name": run_input.get("name"),
+        "geneset_ids": geneset_ids,
+        "request": record.request if record else None,
+        "result": result,
+        "created": state.init_time,
+    }
+    with open_cursor() as cursor:
+        _gate_geneset_access(cursor, user, geneset_ids)
+        token = run_sharing.save(
+            cursor, uid, copy, list(dict.fromkeys(group_ids)), emails, link, replace_link
+        )
+        shared = run_sharing.sharing(cursor, uid, run_id)
+        warnings = run_sharing.unreadable_recipients(cursor, uid, run_id, geneset_ids)
+    return {**shared, "link_token": token, **warnings}
+
+
+def list_shared(
+    open_cursor: OpenCursor, user: User | None, limit: int = 25, offset: int = 0
+) -> dict[str, Any]:
+    """Other users' runs shared with the caller, by name or through their groups.
+
+    :raises SignInRequired: If the caller is anonymous.
+    """
+    uid = _caller_id(user)
+    if uid is None:
+        raise SignInRequired("Sign in to see the analyses shared with you.")
+    with open_cursor() as cursor:
+        return run_sharing.list_shared_with(cursor, uid, limit, offset)
+
+
+def redeem_link(open_cursor: OpenCursor, user: User | None, token: str) -> dict[str, Any]:
+    """Open a share link: admit the caller to its run, while the link lasts; the run's id.
+
+    :raises SignInRequired: If the caller is anonymous -- a link works only signed in.
+    :raises access.NotFound: If no run has this link (any more).
+    """
+    uid = _caller_id(user)
+    if uid is None:
+        raise SignInRequired("Sign in to open a shared analysis.")
+    with open_cursor() as cursor:
+        return {"run_id": run_sharing.redeem_link(cursor, uid, token)}

@@ -5,7 +5,7 @@ from typing import Literal
 from geneweaver.tools.abba import ABBAInput
 from geneweaver.tools.similar_genesets import SimilarGenesetsInput
 from geneweaver.tools.thresholds import ThresholdOptions
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 #: With `include_zeros` the tool emits every combination of the requested gene sets --
 #: 2^n - 1 of them -- rather than only those with genes. At the 20-set ceiling that is
@@ -230,3 +230,53 @@ class ABBARequest(ABBAInput):
         if not self.genes and not self.geneset_ids:
             raise ValueError("Give at least one seed gene or one gene set.")
         return self
+
+
+class RunShare(BaseModel):
+    """Whom to share a run with (G3-845): exactly these, replacing any earlier sharing.
+
+    No groups, no users and no link makes the run private again.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    group_ids: list[int] = Field(
+        default_factory=list, max_length=500, description="Groups of yours to share it with."
+    )
+    user_emails: list[str] = Field(
+        default_factory=list,
+        max_length=500,
+        description="GeneWeaver users to share it with, by the email they signed up with.",
+    )
+    link: bool = Field(
+        default=False,
+        description="Whether any signed-in user with the run's share link may read it.",
+    )
+    replace_link: bool = Field(
+        default=False,
+        description="Make a new link, so the current one stops working (with `link`).",
+    )
+
+    @field_validator("group_ids")
+    @classmethod
+    def _positive_groups(cls, value: list[int]) -> list[int]:
+        if any(group_id <= 0 for group_id in value):
+            raise ValueError("Group ids are positive integers.")
+        return list(dict.fromkeys(value))
+
+    @field_validator("user_emails")
+    @classmethod
+    def _emails(cls, value: list[str]) -> list[str]:
+        emails = [email.strip().lower() for email in value if email.strip()]
+        bad = [email for email in emails if "@" not in email or len(email) > 255]
+        if bad:
+            raise ValueError(f"Not an email address: {', '.join(bad)}.")
+        return list(dict.fromkeys(emails))
+
+
+class ShareLink(BaseModel):
+    """A share link's token, as the UI reads it from the link (G3-845)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(min_length=16, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")

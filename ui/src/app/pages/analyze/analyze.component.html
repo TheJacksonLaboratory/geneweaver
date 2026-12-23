@@ -588,12 +588,29 @@
   <!-- The result on show is a stored run: download it, or run it again (G3-840). -->
   @if (runId !== undefined && !running && (result || genericResult || abbaResult)) {
     <div class="mt-3">
+      @if (sharedBy) {
+        <p-message
+          severity="info"
+          icon="pi pi-users"
+          [text]="'Shared with you by ' + sharedBy + '. You can download it, or rerun it as your own analysis.'"
+          styleClass="w-full mb-2 shared-by-notice"
+        ></p-message>
+      }
       <app-run-actions
         [runId]="runId"
         [tool]="runTool"
         [rerunning]="rerunning"
+        [canShare]="runIsOwn"
+        [rerunLabel]="runIsOwn ? 'Rerun' : 'Rerun as mine'"
         (rerun)="rerunCurrent()"
+        (share)="sharingOpen = true"
       />
+      @if (runIsOwn) {
+        <app-share-run
+          [runId]="runId"
+          [(visible)]="sharingOpen"
+        />
+      }
     </div>
   }
   @if (withheldNotice) {

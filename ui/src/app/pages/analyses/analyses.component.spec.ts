@@ -2,11 +2,12 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { HttpParams } from '@angular/common/http';
 import { provideRouter, Router } from '@angular/router';
 import { ApiBaseServiceFactory } from 'jax-apiutils';
+import { MessageService } from 'primeng/api';
 import { Observable, of, throwError } from 'rxjs';
 
-import { AnalysesComponent, RUNS_PER_PAGE, statusTag } from './analyses.component';
+import { AnalysesComponent, RUNS_PER_PAGE, sharedVia, statusTag } from './analyses.component';
 import { SessionService } from '../../services/session.service';
-import { ToolRunList, ToolRunSummary } from '../../runs/tool-runs';
+import { SharedRunSummary, ToolRunList, ToolRunSummary } from '../../runs/tool-runs';
 
 const sessionStub = {
   authenticated: true,
@@ -32,6 +33,22 @@ function run(overrides: Partial<ToolRunSummary> = {}): ToolRunSummary {
   };
 }
 
+function sharedRun(overrides: Partial<SharedRunSummary> = {}): SharedRunSummary {
+  return {
+    run_id: 31,
+    tool: 'jaccard',
+    name: null,
+    geneset_ids: [3, 4],
+    created: '2026-12-20T10:00:00',
+    shared_at: '2026-12-22T10:00:00',
+    can_rerun: true,
+    owner_name: 'Ada Lovelace',
+    shared_with_you: false,
+    via_groups: ['Addiction lab'],
+    ...overrides,
+  };
+}
+
 function list(runs: ToolRunSummary[], extra: Partial<ToolRunList> = {}): ToolRunList {
   return { runs, total: runs.length, expired: 0, expiring: 0, retention_days: 90, ...extra };
 }
@@ -41,6 +58,7 @@ describe('AnalysesComponent', () => {
   let component: AnalysesComponent;
   let requests: { method: string; path: string; params?: string }[];
   let listing: () => Observable<unknown>;
+  let sharedListing: () => Observable<unknown>;
   let rerunAnswer: () => Observable<unknown>;
   let deleteAnswer: () => Observable<unknown>;
   let navigated: unknown[][];
@@ -48,7 +66,7 @@ describe('AnalysesComponent', () => {
   const apiStub = {
     get: (path: string, params?: HttpParams) => {
       requests.push({ method: 'GET', path, params: params?.toString() });
-      return listing();
+      return path === '/tools/runs/shared' ? sharedListing() : listing();
     },
     post: (path: string) => {
       requests.push({ method: 'POST', path });
@@ -64,6 +82,7 @@ describe('AnalysesComponent', () => {
     requests = [];
     navigated = [];
     listing = () => of({ object: list([run(), run({ run_id: 6, status: 'failed', problem: 'The run failed.', tool: 'mset' })]) });
+    sharedListing = () => of({ object: { runs: [sharedRun()], total: 1 } });
     rerunAnswer = () => of({ object: { run_id: 8, rerun_of: 7 } });
     deleteAnswer = () => of({ object: null });
     sessionStub.authenticated = true;
@@ -73,6 +92,8 @@ describe('AnalysesComponent', () => {
       providers: [
         { provide: ApiBaseServiceFactory, useValue: { create: () => apiStub } as unknown as ApiBaseServiceFactory },
         { provide: SessionService, useValue: sessionStub },
+        // The Share dialog's toasts (G3-845).
+        MessageService,
         provideRouter([]),
       ],
     }).compileComponents();
@@ -91,10 +112,11 @@ describe('AnalysesComponent', () => {
   const host = () => fixture.nativeElement as HTMLElement;
   const rows = () => Array.from(host().querySelectorAll('tr.run-row'));
 
-  it('lists the runs, the first page, once', () => {
+  it('lists the runs, and those shared with the user, the first page of each, once', () => {
     const gets = requests.filter((r) => r.method === 'GET');
     expect(gets).toEqual([
       { method: 'GET', path: '/tools/runs', params: `limit=${RUNS_PER_PAGE}&offset=0` },
+      { method: 'GET', path: '/tools/runs/shared', params: `limit=${RUNS_PER_PAGE}&offset=0` },
     ]);
     expect(rows().map((row) => row.getAttribute('data-run-id'))).toEqual(['7', '6']);
     expect(rows()[0].textContent).toContain('UpSet');
@@ -116,6 +138,54 @@ describe('AnalysesComponent', () => {
     const note = host().querySelector('.expiry-note')?.textContent ?? '';
     expect(note).toContain('3 older than 90 days were just deleted');
     expect(note).toContain('2 more are past that');
+  });
+
+  it('lists analyses shared with the user, who shared them and how', () => {
+    const shared = Array.from(host().querySelectorAll('tr.shared-run-row'));
+    expect(shared.map((row) => row.getAttribute('data-run-id'))).toEqual(['31']);
+    expect(shared[0].textContent).toContain('Ada Lovelace');
+    expect(shared[0].textContent).toContain('to Addiction lab');
+    expect(shared[0].textContent).toContain('Rerun as mine');
+    expect(shared[0].querySelector('[aria-label="Share this analysis"]')).toBeNull();
+  });
+
+  it('offers Share on the user\'s own completed runs, and tags those shared', async () => {
+    listing = () => of({ object: list([run({ shared: true })]) });
+    component.load(0);
+    fixture.detectChanges();
+
+    expect(rows()[0].querySelector('[aria-label="Share this analysis"]')).not.toBeNull();
+    expect(rows()[0].querySelector('.shared-tag')).not.toBeNull();
+  });
+
+  it('opens the Share dialog for a run, and tags it once shared', () => {
+    const mine = run();
+    component.share(mine);
+    fixture.componentRef.changeDetectorRef.markForCheck();
+    fixture.detectChanges();
+
+    expect(component.sharingOpen).toBe(true);
+    expect(host().querySelector('app-share-run')).not.toBeNull();
+
+    component.onShared(true);
+    expect(mine.shared).toBe(true);
+  });
+
+  it('reruns a shared analysis as the user\'s own', () => {
+    component.rerun(sharedRun());
+
+    expect(requests).toContainEqual({ method: 'POST', path: '/tools/runs/31/rerun' });
+    expect(navigated).toEqual([[['/analyze'], { queryParams: { run: 8 } }]]);
+  });
+
+  it('explains a shared list that could not be read, apart from the user\'s own', () => {
+    sharedListing = () => throwError(() => ({ status: 500 }));
+
+    component.loadShared(0);
+    fixture.detectChanges();
+
+    expect(component.sharedError).toContain('see the analyses shared with you');
+    expect(component.errorMessage).toBeUndefined();
   });
 
   it('fetches the page the table asks for', () => {
@@ -159,7 +229,7 @@ describe('AnalysesComponent', () => {
 
       expect(confirm.mock.calls[0][0]).toContain('UpSet run 7');
       expect(requests).toContainEqual({ method: 'DELETE', path: '/tools/runs/7' });
-      expect(requests.filter((r) => r.method === 'GET')).toHaveLength(2);
+      expect(requests.filter((r) => r.method === 'GET' && r.path === '/tools/runs')).toHaveLength(2);
     });
 
     it('does not delete without confirmation', () => {
@@ -190,6 +260,13 @@ describe('AnalysesComponent', () => {
     expect(component.errorMessage).toBe('Sign in to see your analyses.');
     expect(sessionStub.refresh).toHaveBeenCalled();
     expect(host().textContent).toContain('Sign in to see your analyses.');
+  });
+});
+
+describe('sharedVia', () => {
+  it('names the user first, then the groups it came through', () => {
+    expect(sharedVia(sharedRun({ shared_with_you: true, via_groups: ['Lab A', 'Lab B'] }))).toBe('you, Lab A, Lab B');
+    expect(sharedVia(sharedRun({ shared_with_you: false, via_groups: ['Lab A'] }))).toBe('Lab A');
   });
 });
 
