@@ -72,6 +72,16 @@ export function parseEmails(text: string): string[] {
       @if (errorMessage) {
         <p-message severity="error" [text]="errorMessage" styleClass="w-full mb-3 share-error" />
       }
+      @if (loadFailed) {
+        <p-button
+          label="Try again"
+          icon="pi pi-refresh"
+          size="small"
+          [outlined]="true"
+          styleClass="mb-3 share-retry"
+          (onClick)="load()"
+        />
+      }
 
       <label class="block font-semibold mb-1" for="shareRunGroups">Groups</label>
       <p-multiselect
@@ -82,6 +92,7 @@ export function parseEmails(text: string): string[] {
         optionLabel="name"
         optionValue="id"
         [(ngModel)]="groupIds"
+        [disabled]="!loaded"
         [loading]="loading"
         [filter]="choices.length > 8"
         display="chip"
@@ -100,11 +111,12 @@ export function parseEmails(text: string): string[] {
         id="shareRunEmails"
         class="w-full share-emails"
         [(ngModel)]="emailText"
+        [disabled]="!loaded"
         placeholder="Email addresses they signed up with, separated by commas"
       />
 
       <div class="flex align-items-center gap-2 mt-3">
-        <p-toggleswitch inputId="shareRunLink" [(ngModel)]="link" />
+        <p-toggleswitch inputId="shareRunLink" [(ngModel)]="link" [disabled]="!loaded" />
         <label for="shareRunLink">Anyone signed in who has the link can open it</label>
       </div>
       @if (linkUrl) {
@@ -128,7 +140,7 @@ export function parseEmails(text: string): string[] {
       @if (unreadable.length) {
         <p-message severity="warn" styleClass="w-full mt-3 share-unreadable">
           <div>
-            {{ unreadable.length }} of the {{ recipients }} people it is shared with cannot read all of its gene sets,
+            {{ unreadable.length }} of the {{ recipients - unchecked }} people checked cannot read all of its gene sets,
             so they will not be able to open it, or will see it with those gene sets left out:
             <ul class="my-1 pl-3">
               @for (person of unreadable.slice(0, 10); track person.id) {
@@ -145,6 +157,16 @@ export function parseEmails(text: string): string[] {
         </p-message>
       }
 
+      @if (unchecked) {
+        <p-message severity="info" styleClass="w-full mt-3 share-unchecked">
+          <div>
+            {{ unchecked }} of the {{ recipients }} people it is shared with were not checked: only the first
+            {{ recipients - unchecked }} are. Any of them who cannot read all of its gene sets will not be
+            able to open it, or will see it with those gene sets left out.
+          </div>
+        </p-message>
+      }
+
       <small class="block mt-3 text-color-secondary">
         People you share with can open, download and rerun it as their own analysis. Only you can change
         or delete it. Each of them sees only the gene sets they are allowed to read.
@@ -157,12 +179,19 @@ export function parseEmails(text: string): string[] {
             severity="danger"
             [text]="true"
             styleClass="stop-sharing"
-            [disabled]="saving"
+            [disabled]="saving || !loaded"
             (onClick)="stopSharing()"
           />
         }
         <p-button label="Close" [text]="true" (onClick)="visible.set(false)" />
-        <p-button label="Save" icon="pi pi-check" styleClass="save-run-sharing" [loading]="saving" (onClick)="save()" />
+        <p-button
+          label="Save"
+          icon="pi pi-check"
+          styleClass="save-run-sharing"
+          [loading]="saving"
+          [disabled]="!loaded"
+          (onClick)="save()"
+        />
       </ng-template>
     </p-dialog>
   `,
@@ -190,33 +219,65 @@ export class ShareRunComponent {
   linkUrl?: string;
   shared = false;
   recipients = 0;
+  /** Recipients past the API's limit on how many it checks. */
+  unchecked = 0;
   unreadable: { id: number; name: string; geneset_ids: number[] }[] = [];
   loading = false;
+  /**
+   * Whether whom the run is shared with has been read, for this run. Until it has, nothing can
+   * be saved: a save replaces the whole audience, so saving the empty form would unshare it.
+   */
+  loaded = false;
+  loadFailed = false;
   saving = false;
   errorMessage?: string;
 
-  /** Read whom the run is shared with, and the user's groups. */
+  /** Read whom the run is shared with, and the user's groups. Saving waits for this. */
   load(): void {
+    const runId = this.runId();
     this.loading = true;
+    this.loaded = false;
+    this.loadFailed = false;
     this.errorMessage = undefined;
     this.linkUrl = undefined;
     this.unreadable = [];
+    this.recipients = 0;
+    this.unchecked = 0;
+    // Nothing from the last run this dialog showed.
+    this.apply({ run_id: runId, groups: [], users: [], link: false, shared_at: null });
     this.api
-      .get<RunSharing>(`/tools/runs/${this.runId()}/sharing`)
+      .get<RunSharing>(`/tools/runs/${runId}/sharing`)
       .pipe(renderAfter(this.changes))
       .subscribe({
         next: (response) => {
-          const sharing = response.object;
-          if (sharing) {
-            this.apply(sharing);
+          // An answer for a run the dialog has moved on from.
+          if (runId !== this.runId()) {
+            return;
           }
-          this.loadGroups(sharing?.groups ?? []);
+          const sharing = response.object;
+          if (!sharing) {
+            this.failLoad();
+            return;
+          }
+          this.apply(sharing);
+          this.loaded = true;
+          this.loadGroups(sharing.groups);
         },
         error: (error: HttpFailure) => {
-          this.loading = false;
-          this.errorMessage = describeHttpError(error, 'see whom this analysis is shared with');
+          if (runId !== this.runId()) {
+            return;
+          }
+          this.failLoad(error);
         },
       });
+  }
+
+  private failLoad(error?: HttpFailure): void {
+    this.loading = false;
+    this.loadFailed = true;
+    this.errorMessage = error
+      ? describeHttpError(error, 'see whom this analysis is shared with')
+      : 'Could not see whom this analysis is shared with.';
   }
 
   private loadGroups(current: GroupOption[]): void {
@@ -245,6 +306,9 @@ export class ShareRunComponent {
 
   /** Share with exactly what the form says; `replaceLink` makes a new link. */
   save(replaceLink = false): void {
+    if (!this.loaded) {
+      return;
+    }
     this.send({
       group_ids: this.groupIds,
       user_emails: parseEmails(this.emailText),
@@ -254,6 +318,9 @@ export class ShareRunComponent {
   }
 
   stopSharing(): void {
+    if (!this.loaded) {
+      return;
+    }
     this.send({ group_ids: [], user_emails: [], link: false, replace_link: false });
   }
 
@@ -273,6 +340,7 @@ export class ShareRunComponent {
           this.apply(result);
           this.linkUrl = result.link_token ? shareLinkUrl(result.link_token) : undefined;
           this.recipients = result.recipients ?? 0;
+          this.unchecked = result.unchecked ?? 0;
           this.unreadable = result.unreadable ?? [];
           this.notify.success(this.shared ? 'Sharing saved' : 'No longer shared');
           this.sharedChange.emit(this.shared);

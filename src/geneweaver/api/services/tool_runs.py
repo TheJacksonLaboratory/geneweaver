@@ -39,6 +39,7 @@ from contextlib import AbstractContextManager
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+import psycopg
 from geneweaver.db import geneset as db_geneset
 from psycopg import Cursor
 from pydantic import ValidationError
@@ -233,6 +234,7 @@ def _delete_all(
     strict: bool,
     limit: int | None = None,
     deadline: float | None = None,
+    revoke: Callable[[int], None] | None = None,
 ) -> set[int]:
     """Delete these runs, in order; the ids deleted.
 
@@ -240,6 +242,9 @@ def _delete_all(
         (expiry while listing, which must not cost the user their list).
     :param limit: Try at most this many runs.
     :param deadline: A ``time.monotonic()`` instant after which no further run is started.
+    :param revoke: Called with each run's id before AsyncTask deletes it, to remove its shared
+        copy. If it fails, the run is not deleted: a run gone from AsyncTask is no longer
+        listed, so nothing would retry removing a copy its recipients can still read.
     """
     deleted = set()
     for tried, run in enumerate(runs):
@@ -247,6 +252,16 @@ def _delete_all(
             deadline is not None and time.monotonic() >= deadline
         ):
             break
+        if revoke is not None:
+            try:
+                revoke(run["id"])
+            except psycopg.Error:
+                if strict:
+                    raise
+                logger.warning(
+                    "Could not unshare tool run %s, so it is not expired yet.", run["id"]
+                )
+                continue
         try:
             _remove(client, run["id"], status_name(run.get("status")))
         except AsyncTaskError as error:
@@ -272,7 +287,8 @@ def list_runs(
     Runs older than ``TOOL_RUN_RETENTION_DAYS`` are deleted first, as the caller: at most
     ``TOOL_RUN_EXPIRY_BATCH``, oldest first, within ``TOOL_RUN_EXPIRY_SECONDS``. Any left
     over stay listed, counted in ``expiring``, and go on a later listing. An expired run's
-    shared copy goes with it. Each run says whether it is ``shared``.
+    shared copy goes first, as in `delete_run`: a run whose copy cannot be removed is not
+    expired this time. Each run says whether it is ``shared``.
 
     :return: ``{runs, total, expired, expiring, retention_days}``.
     """
@@ -290,10 +306,8 @@ def list_runs(
             strict=False,
             limit=settings.TOOL_RUN_EXPIRY_BATCH,
             deadline=time.monotonic() + settings.TOOL_RUN_EXPIRY_SECONDS,
+            revoke=lambda run_id: _unshare(open_cursor, user.id, run_id),
         )
-    if expired:
-        with open_cursor() as cursor:
-            run_sharing.forget(cursor, user.id, expired)
     runs = [run for run in runs if run["id"] not in expired]
     inputs = {
         item["id"]: item
@@ -316,6 +330,12 @@ def list_runs(
         "expiring": len(old) - len(expired),
         "retention_days": settings.TOOL_RUN_RETENTION_DAYS,
     }
+
+
+def _unshare(open_cursor: OpenCursor, uid: int, run_id: int) -> None:
+    """Remove one run's shared copy, on a connection of its own (none is held meanwhile)."""
+    with open_cursor() as cursor:
+        run_sharing.forget(cursor, uid, [run_id])
 
 
 def _our_run(client: AsyncTaskClient, run_id: int):

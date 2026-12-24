@@ -1,7 +1,7 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { ApiBaseServiceFactory } from 'jax-apiutils';
-import { Observable, of, throwError } from 'rxjs';
+import { Observable, of, Subject, throwError } from 'rxjs';
 
 import { groupOptions, parseEmails, ShareRunComponent } from './share-run.component';
 import { RunSharing } from './tool-runs';
@@ -108,6 +108,7 @@ describe('ShareRunComponent', () => {
   });
 
   it('saves exactly what the form says', () => {
+    component.load();
     component.groupIds = [3];
     component.emailText = 'Ada@example.org, bob@example.org';
     component.link = false;
@@ -128,7 +129,7 @@ describe('ShareRunComponent', () => {
 
     component.save();
 
-    expect(requests).toEqual([
+    expect(requests.filter((r) => r.method === 'PUT')).toEqual([
       {
         method: 'PUT',
         path: '/tools/runs/12/sharing',
@@ -148,6 +149,7 @@ describe('ShareRunComponent', () => {
   });
 
   it('shows a new link once, and asks for another when the address is wanted again', () => {
+    component.load();
     component.link = true;
     saved = () =>
       of({
@@ -173,6 +175,7 @@ describe('ShareRunComponent', () => {
   });
 
   it('stops sharing with everyone', () => {
+    component.load();
     const changes: boolean[] = [];
     component.sharedChange.subscribe((value) => changes.push(value));
 
@@ -185,6 +188,7 @@ describe('ShareRunComponent', () => {
   });
 
   it('explains a save the API refuses, and keeps the form', () => {
+    component.load();
     component.emailText = 'nobody@example.org';
     saved = () => throwError(() => ({ status: 404, error: { detail: 'No user has the email nobody@example.org.' } }));
 
@@ -194,5 +198,105 @@ describe('ShareRunComponent', () => {
     expect(component.saving).toBe(false);
     expect(component.emailText).toBe('nobody@example.org');
     expect(notify.success).not.toHaveBeenCalled();
+  });
+
+  describe('before whom it is shared with has been read', () => {
+    const SHARED: RunSharing = {
+      run_id: 12,
+      groups: [{ id: 3, name: 'Lab' }],
+      users: [{ id: 5, email: 'ada@example.org', name: 'Ada' }],
+      link: true,
+      shared_at: '2026-12-22T10:00:00',
+    };
+    const puts = () => requests.filter((r) => r.method === 'PUT');
+
+    it('saves nothing while the read is pending, so the empty form cannot unshare it', () => {
+      const pending = new Subject<unknown>();
+      sharing = () => pending;
+
+      component.load();
+      component.save();
+      component.stopSharing();
+      component.save(true);
+
+      expect(puts()).toEqual([]);
+      expect(component.loaded).toBe(false);
+
+      pending.next({ object: SHARED });
+      expect(component.loaded).toBe(true);
+      expect(component.groupIds).toEqual([3]);
+    });
+
+    it('saves nothing after the read fails, and offers to try again', () => {
+      sharing = () => throwError(() => ({ status: 500 }));
+
+      component.load();
+      component.save();
+      component.stopSharing();
+
+      expect(puts()).toEqual([]);
+      expect(component.loadFailed).toBe(true);
+      expect(component.errorMessage).toContain('see whom this analysis is shared with');
+
+      sharing = () => of({ object: SHARED });
+      component.load();
+      expect(component.loaded).toBe(true);
+      expect(component.loadFailed).toBe(false);
+      expect(component.errorMessage).toBeUndefined();
+    });
+
+    it("ignores an answer for the run it showed before, and shows nothing of that run's", () => {
+      const late = new Subject<unknown>();
+      sharing = () => late;
+      component.load();
+
+      fixture.componentRef.setInput('runId', 13);
+      sharing = () => of({ object: { ...NOT_SHARED, run_id: 13 } });
+      component.load();
+      late.next({ object: SHARED });
+
+      expect(component.groupIds).toEqual([]);
+      expect(component.emailText).toBe('');
+      expect(component.link).toBe(false);
+      expect(component.loaded).toBe(true);
+    });
+
+    it('starts empty when opened again, until the read answers', () => {
+      sharing = () => of({ object: SHARED });
+      component.load();
+      expect(component.emailText).toBe('ada@example.org');
+
+      sharing = () => new Subject<unknown>();
+      component.load();
+
+      expect(component.loaded).toBe(false);
+      expect(component.emailText).toBe('');
+      expect(component.groupIds).toEqual([]);
+    });
+  });
+
+  it('says how many recipients were not checked, even when every one checked can read it', () => {
+    component.load();
+    component.groupIds = [3];
+    saved = () =>
+      of({
+        object: {
+          run_id: 12,
+          groups: [{ id: 3, name: 'Lab' }],
+          users: [],
+          link: false,
+          shared_at: '2026-12-22T10:00:00',
+          recipients: 250,
+          unchecked: 50,
+          unreadable: [],
+        },
+      });
+
+    component.save();
+    fixture.componentRef.changeDetectorRef.markForCheck();
+    fixture.detectChanges();
+
+    expect(component.unchecked).toBe(50);
+    expect(component.recipients).toBe(250);
   });
 });

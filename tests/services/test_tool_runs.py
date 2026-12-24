@@ -907,19 +907,52 @@ def test_deleting_a_run_unshares_it_first(fake) -> None:
     assert order == [("forget", [1]), ("delete", 1)]
 
 
-def test_expired_runs_are_unshared_and_shared_runs_are_marked(fake) -> None:
-    """Expiry deletes a run's copy too; the list says which runs are shared."""
+def test_expired_runs_are_unshared_first_and_shared_runs_are_marked(fake) -> None:
+    """Expiry removes each run's copy before AsyncTask deletes the run, as delete_run does."""
     fake.add(1, started=_at(days=200))
+    fake.add(4, started=_at(days=150))
     fake.add(2, started=_at(hours=1))
     fake.add(3, started=_at(hours=2))
+    order = []
+    fake_delete = fake.delete_run
     with (
-        patch.object(service.run_sharing, "forget") as forget,
+        patch.object(
+            service.run_sharing, "forget", side_effect=lambda *a: order.append(("forget", a[2]))
+        ),
         patch.object(service.run_sharing, "shared_run_ids", return_value={3}),
+        patch.object(
+            fake, "delete_run", side_effect=lambda r: (order.append(("delete", r)), fake_delete(r))
+        ),
     ):
         listed = service.list_runs(_open_cursor, Mock(id=OWNER_ID), now=NOW)
 
-    assert forget.call_args.args[1:] == (OWNER_ID, {1})
+    assert order == [("forget", [1]), ("delete", 1), ("forget", [4]), ("delete", 4)]
     assert {run["run_id"]: run["shared"] for run in listed["runs"]} == {2: False, 3: True}
+
+
+def test_a_run_whose_copy_cannot_be_removed_is_not_expired(fake) -> None:
+    """It stays listed, for a later listing to try again.
+
+    Deleting it would leave a copy nothing retries removing: its recipients could still read
+    it, and its owner could no longer unshare it.
+    """
+    import psycopg
+
+    fake.add(1, started=_at(days=200))
+    fake.add(2, started=_at(days=150))
+
+    def forget(_cursor, _uid, run_ids):
+        if run_ids == [1]:
+            raise psycopg.OperationalError("connection lost")
+
+    with patch.object(service.run_sharing, "forget", side_effect=forget):
+        listed = service.list_runs(_open_cursor, Mock(id=OWNER_ID), now=NOW)
+
+    assert 1 in fake.runs
+    assert ("delete_run", 1) not in fake.calls
+    assert 2 not in fake.runs
+    assert [run["run_id"] for run in listed["runs"]] == [1]
+    assert (listed["expired"], listed["expiring"]) == (1, 1)
 
 
 def test_a_share_link_needs_a_signed_in_user() -> None:

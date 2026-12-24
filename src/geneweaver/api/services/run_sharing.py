@@ -173,8 +173,10 @@ def list_shared_with(cursor: Cursor, uid: int, limit: int, offset: int) -> dict[
         " JOIN production.grp g ON g.grp_id = sg.grp_id"
         " WHERE sg.run_id = s.run_id ORDER BY lower(g.grp_name))"
     )
+    # The total is counted in the outer query, after the filter on who it is shared with:
+    # counted inside, it would include every other user's shares too.
     cursor.execute(
-        "SELECT * FROM ("
+        "SELECT shared.*, count(*) OVER () AS total FROM ("
         " SELECT s.run_id, s.tool, s.name, s.geneset_ids, s.run_created AS created,"
         " s.shared_at, (s.request IS NOT NULL) AS can_rerun, "
         + _OWNER_NAME
@@ -182,8 +184,7 @@ def list_shared_with(cursor: Cursor, uid: int, limit: int, offset: int) -> dict[
         + direct
         + " AS shared_with_you, "
         + via_groups
-        + " AS via_groups,"
-        " count(*) OVER () AS total"
+        + " AS via_groups"
         " FROM v3.tool_run_share s JOIN production.usr o ON o.usr_id = s.usr_id"
         " WHERE s.usr_id <> %(uid)s) shared"
         " WHERE shared_with_you OR cardinality(via_groups) > 0"
