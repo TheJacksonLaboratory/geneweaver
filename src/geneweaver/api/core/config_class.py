@@ -103,6 +103,12 @@ class GeneweaverAPIConfig(BaseSettings):
     # worker down, or without the GeneWeaverTools plugin -- stays running forever, since
     # AsyncTask sets no workflow timeout and records no reason.
     TOOL_RUN_STALLED_AFTER_MINUTES: int = 45
+    # Sharing a run keeps a copy of its result in the database (G3-845); a larger result is
+    # refused rather than stored. Results are JSON; most are well under 1 MB.
+    TOOL_RUN_SHARE_MAX_BYTES: int = 25_000_000
+    # When a run is shared, its owner is warned about recipients who cannot read all of its
+    # gene sets: one query per recipient, so at most this many are checked.
+    TOOL_RUN_SHARE_CHECK_RECIPIENTS: int = 200
 
     # Where AsyncTask is not configured, ABBA runs in this process, on a pooled connection,
     # for 20-60 s on dev. Cap how many run at once so they cannot take the pool

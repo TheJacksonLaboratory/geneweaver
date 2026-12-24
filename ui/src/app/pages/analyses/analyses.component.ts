@@ -13,13 +13,17 @@ import { TooltipModule } from 'primeng/tooltip';
 import { environment } from '../../../environments/environment';
 import { SessionService } from '../../services/session.service';
 import { RunActionsComponent } from '../../runs/run-actions.component';
+import { ShareRunComponent } from '../../runs/share-run.component';
 import {
   describeRunError,
   HttpFailure,
+  SharedRunList,
+  SharedRunSummary,
   toolLabel,
   ToolRunList,
   ToolRunSummary,
 } from '../../runs/tool-runs';
+import { describeHttpError } from '../../utils/http-error';
 import { renderAfter } from '../../utils/render-after';
 
 /** How many runs a page of the list shows. */
@@ -42,11 +46,19 @@ export function statusTag(run: ToolRunSummary): { value: string; severity: 'succ
   }
 }
 
+/** How a shared analysis reached the user: by name, through which of their groups. */
+export function sharedVia(run: SharedRunSummary): string {
+  const ways = [...(run.shared_with_you ? ['you'] : []), ...run.via_groups];
+  return ways.join(', ');
+}
+
 /**
- * The signed-in user's tool runs (G3-840): open, download, rerun and delete each.
+ * The signed-in user's tool runs (G3-840): open, download, rerun, share and delete each; and
+ * other users' analyses shared with them (G3-845), to open, download and rerun as their own.
  *
  * Runs live on AsyncTask; the API lists them as the user (`GET /tools/runs`), newest first,
- * and expires those past retention as it lists them.
+ * and expires those past retention as it lists them. Shared analyses are the copies kept when
+ * they were shared (`GET /tools/runs/shared`).
  */
 @Component({
   selector: 'app-analyses',
@@ -57,6 +69,7 @@ export function statusTag(run: ToolRunSummary): { value: string; severity: 'succ
     MessageModule,
     RouterLink,
     RunActionsComponent,
+    ShareRunComponent,
     TableModule,
     TagModule,
     TooltipModule,
@@ -74,6 +87,7 @@ export class AnalysesComponent implements OnInit {
   readonly rowsPerPage = RUNS_PER_PAGE;
   readonly toolLabel = toolLabel;
   readonly statusTag = statusTag;
+  readonly sharedVia = sharedVia;
 
   runs: ToolRunSummary[] = [];
   total = 0;
@@ -85,6 +99,16 @@ export class AnalysesComponent implements OnInit {
   errorMessage?: string;
   /** Runs with an action in flight, so their buttons cannot be pressed twice. */
   busy = new Set<number>();
+  /** The run whose Share dialog is open. */
+  sharing?: ToolRunSummary;
+  sharingOpen = false;
+
+  /** Other users' analyses shared with the user. */
+  sharedRuns: SharedRunSummary[] = [];
+  sharedTotal = 0;
+  sharedFirst = 0;
+  sharedLoading = false;
+  sharedError?: string;
 
   /**
    * The first page is fetched here, not by the table: a lazy table asks for it while the
@@ -92,6 +116,7 @@ export class AnalysesComponent implements OnInit {
    */
   ngOnInit(): void {
     this.load(0);
+    this.loadShared(0);
   }
 
   /** The user asked the table for another page: fetch that one. */
@@ -130,13 +155,61 @@ export class AnalysesComponent implements OnInit {
       });
   }
 
+  /** The user asked the shared table for another page. */
+  onSharedPage(event: TableLazyLoadEvent): void {
+    this.loadShared(event.first ?? 0);
+  }
+
+  loadShared(first: number): void {
+    this.sharedLoading = true;
+    this.sharedError = undefined;
+    this.api
+      .get<SharedRunList>(
+        '/tools/runs/shared',
+        new HttpParams({ fromObject: { limit: RUNS_PER_PAGE, offset: first } }),
+      )
+      .pipe(renderAfter(this.changes))
+      .subscribe({
+        next: (response) => {
+          this.sharedRuns = response.object?.runs ?? [];
+          this.sharedTotal = response.object?.total ?? 0;
+          this.sharedFirst = first;
+          this.sharedLoading = false;
+        },
+        error: (error: HttpFailure) => {
+          this.sharedRuns = [];
+          this.sharedLoading = false;
+          // Signed out: the page already says to sign in.
+          if (error?.status !== 401) {
+            this.sharedError = describeHttpError(error, 'see the analyses shared with you');
+          }
+        },
+      });
+  }
+
+  /** Open the Share dialog for one of the user's completed runs. */
+  share(run: ToolRunSummary): void {
+    this.sharing = run;
+    this.sharingOpen = true;
+  }
+
+  /** The dialog saved: show the run's Shared tag as it now is. */
+  onShared(shared: boolean): void {
+    if (this.sharing) {
+      this.sharing.shared = shared;
+    }
+  }
+
   /** Open a completed run on the Analyze page, which draws its result. */
-  open(run: ToolRunSummary): void {
+  open(run: Pick<ToolRunSummary, 'run_id'>): void {
     this.router.navigate(['/analyze'], { queryParams: { run: run.run_id } });
   }
 
-  /** Submit the run again; the Analyze page then shows the new run as it finishes. */
-  rerun(run: ToolRunSummary): void {
+  /**
+   * Submit the run again; the Analyze page then shows the new run as it finishes. A run shared
+   * with the user is rerun as their own new run.
+   */
+  rerun(run: Pick<ToolRunSummary, 'run_id'>): void {
     this.busy.add(run.run_id);
     this.errorMessage = undefined;
     this.api

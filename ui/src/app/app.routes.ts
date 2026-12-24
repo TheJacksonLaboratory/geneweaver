@@ -53,5 +53,11 @@ export const appRoutes: Routes = [
         loadComponent: () =>
             import('./pages/groups/group.component').then(m => m.GroupComponent)
     },
+    // A share link to an analysis (G3-845): `/shared#<token>`; it opens the run on Analyze.
+    {
+        path: 'shared',
+        loadComponent: () =>
+            import('./pages/shared-link/shared-link.component').then(m => m.SharedLinkComponent)
+    },
     { path: '**', redirectTo: '' }  // Handles undefined routes
 ];

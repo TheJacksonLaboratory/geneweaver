@@ -32,6 +32,12 @@ or all older than N days, `POST /tools/runs/{id}/rerun` submits one again, and
 the run's gene sets access-checked again on read (`services/tool_runs.py`). `GET /tools/{tool}`
 describes a tool's form fields from `odestatic.tool_param`.
 
+**Sharing** (G3-845): `PUT /tools/runs/{id}/sharing` shares a completed run with groups, named
+users, or a link; `GET /tools/runs/shared` lists runs shared with the caller, and
+`POST /tools/shared-links/redeem` opens a link. A run shared with the caller is read, downloaded
+and rerun through the same `/tools/runs/{id}` routes as their own, from a copy kept when it was
+shared (`services/run_sharing.py`), with the caller's own gene-set access checked.
+
 **The legacy `/api/tool/get/{file,link,status}` routes are not served here.** They take the
 legacy API key in the URL (or no credential, for status) and point at public result files; v3
 runs live in AsyncTask behind the user's Auth0 token and produce data, not files. Legacy keeps
@@ -56,13 +62,15 @@ from geneweaver.api import dependencies as deps
 from geneweaver.api.schemas.auth import UserInternal
 from geneweaver.api.schemas.tools import (
     ABBARequest,
+    RunShare,
+    ShareLink,
     SimilarGenesetsRequest,
     ToolRunRequest,
     UpSetRequest,
 )
 from geneweaver.api.services import abba as abba_service
+from geneweaver.api.services import access, tool_catalog
 from geneweaver.api.services import similar_genesets as similar_service
-from geneweaver.api.services import tool_catalog
 from geneweaver.api.services import tool_downloads as download_service
 from geneweaver.api.services import tool_runs as run_service
 from geneweaver.api.services import tools as tool_service
@@ -256,8 +264,14 @@ def _map_run_errors(read: Callable[[], Any]) -> Any:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(error)) from error
     except run_service.RunNotFound as error:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
-    except (run_service.RunNotReadable, run_service.RunNotRerunnable) as error:
+    except (
+        run_service.RunNotReadable,
+        run_service.RunNotRerunnable,
+        run_service.RunNotShareable,
+    ) as error:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+    except access.AccessError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
     except AsyncTaskError as error:
         raise _asynctask_http_error(error) from error
 
@@ -270,18 +284,44 @@ def list_tool_runs(
     limit: Annotated[int, Query(ge=1, le=100, description="Runs per page.")] = 25,
     offset: Annotated[int, Query(ge=0, description="Runs to skip, newest first.")] = 0,
     user: UserInternal = Security(deps.optional_full_user_released),
+    open_cursor: deps.CursorFactory = Depends(deps.cursor_factory),
 ) -> Response:
     """List the caller's analysis runs, newest first.
 
     Each run gives its tool, gene sets and name, its status, whether it has `stalled` (still
     running past `TOOL_RUN_STALLED_AFTER_MINUTES`, which a run never recovers from) and what
-    is known of a `problem`, and whether it `can_rerun`. Runs older than
+    is known of a `problem`, whether it `can_rerun`, and whether it is `shared`. Runs older than
     `TOOL_RUN_RETENTION_DAYS` are deleted first, a bounded batch per listing, oldest first;
     `expired` says how many were, `expiring` how many are left for later listings. Responds
     401 if the caller is not signed in, 404 where runs are not sent to AsyncTask.
     """
     return Response(
-        object=_map_run_errors(lambda: run_service.list_runs(user, limit=limit, offset=offset))
+        object=_map_run_errors(
+            lambda: run_service.list_runs(open_cursor, user, limit=limit, offset=offset)
+        )
+    )
+
+
+@router.get("/runs/shared")
+def list_shared_tool_runs(
+    limit: Annotated[int, Query(ge=1, le=100, description="Runs per page.")] = 25,
+    offset: Annotated[int, Query(ge=0, description="Runs to skip, newest share first.")] = 0,
+    user: UserInternal = Security(deps.optional_full_user_released),
+    open_cursor: deps.CursorFactory = Depends(deps.cursor_factory),
+) -> Response:
+    """List other users' analyses shared with you, by name or through your groups.
+
+    Newest share first. Each gives its tool, gene sets, name, who shared it (`owner_name`),
+    whether it is shared with you by name (`shared_with_you`) and through which of your groups
+    (`via_groups`), and whether you can rerun it. Analyses you opened only by link are not
+    listed. Open one with `GET /tools/runs/{run_id}`. 401 if you are not signed in.
+
+    Declared before `/runs/{run_id}`, which would otherwise take `shared` as a run id.
+    """
+    return Response(
+        object=_map_run_errors(
+            lambda: run_service.list_shared(open_cursor, user, limit=limit, offset=offset)
+        )
     )
 
 
@@ -292,12 +332,15 @@ def delete_old_tool_runs(
         Query(ge=1, description="Delete the caller's runs started more than this many days ago."),
     ],
     user: UserInternal = Security(deps.optional_full_user_released),
+    open_cursor: deps.CursorFactory = Depends(deps.cursor_factory),
 ) -> Response:
     """Delete every run of the caller's older than `older_than_days`, running ones included.
 
-    Returns how many were deleted.
+    Returns how many were deleted. Those that were shared are unshared.
     """
-    deleted = _map_run_errors(lambda: run_service.delete_runs_older_than(user, older_than_days))
+    deleted = _map_run_errors(
+        lambda: run_service.delete_runs_older_than(open_cursor, user, older_than_days)
+    )
     return Response(object={"deleted": deleted})
 
 
@@ -311,11 +354,13 @@ def get_tool_run(
 
     `status` is one of running, completed, failed, cancelled, terminated or timed_out, with
     `stalled` and `problem` as in `GET /tools/runs`; `result` is the tool's output once
-    completed. Only the run's owner may read it (AsyncTask's check, 403), and only while they
-    can still read its gene sets (403): an ABBA or Similar gene sets result leaves out gene
-    sets they can no longer read, counted in `withheld_genesets`. Responds 404 for a run that
-    is not a GeneWeaver tool run, and 409 for a completed run from before runs recorded their
-    gene sets, whose access cannot be checked.
+    completed. Its owner may read it (AsyncTask's check), and so may anyone it is shared
+    with -- by name, through a group, or by a link they opened -- who reads the copy kept when
+    it was shared: `is_owner` is false and `shared_by` names its owner. Anyone else gets 403.
+    Every reader must still be able to read its gene sets (403): an ABBA or Similar gene sets
+    result leaves out gene sets they cannot read, counted in `withheld_genesets`. Responds 404
+    for a run that is not a GeneWeaver tool run, and 409 for a completed run from before runs
+    recorded their gene sets, whose access cannot be checked.
     """
     return Response(
         object=_map_run_errors(lambda: run_service.read_run(open_cursor, user, run_id))
@@ -366,9 +411,13 @@ def download_tool_run(
 def delete_tool_run(
     run_id: RunId,
     user: UserInternal = Security(deps.optional_full_user_released),
+    open_cursor: deps.CursorFactory = Depends(deps.cursor_factory),
 ) -> Response:
-    """Delete one of the caller's runs and its result, cancelling it first if it is running."""
-    _map_run_errors(lambda: run_service.delete_run(user, run_id))
+    """Delete one of the caller's runs and its result, cancelling it first if it is running.
+
+    Its owner only (403 otherwise, a run shared with you included). A shared run is unshared.
+    """
+    _map_run_errors(lambda: run_service.delete_run(open_cursor, user, run_id))
     return Response(object={"deleted": run_id})
 
 
@@ -383,9 +432,78 @@ def rerun_tool_run(
 
     The gene sets go through the access gate and are resolved again, and the run is signed
     afresh. Answers as `POST /tools/{tool}` does, with `rerun_of` naming the original; 409 if
-    the run is from before runs recorded their request.
+    the run is from before runs recorded their request. A run shared with you is rerun as your
+    own new run, from its copy's request, checked against your access.
     """
     return _run_and_map(http_response, lambda: run_service.rerun(open_cursor, user, run_id))
+
+
+@router.get("/runs/{run_id}/sharing")
+def get_tool_run_sharing(
+    run_id: RunId,
+    user: UserInternal = Security(deps.optional_full_user_released),
+    open_cursor: deps.CursorFactory = Depends(deps.cursor_factory),
+) -> Response:
+    """Whom one of your runs is shared with: `groups`, `users`, and whether it has a `link`.
+
+    Its owner only (403 otherwise). A link's address is shown only when it is made.
+    """
+    return Response(
+        object=_map_run_errors(lambda: run_service.get_sharing(open_cursor, user, run_id))
+    )
+
+
+@router.put("/runs/{run_id}/sharing")
+def share_tool_run(
+    run_id: RunId,
+    body: RunShare,
+    user: UserInternal = Security(deps.optional_full_user_released),
+    open_cursor: deps.CursorFactory = Depends(deps.cursor_factory),
+) -> Response:
+    """Share one of your completed runs, read-only, with exactly these groups and users.
+
+    `group_ids` must be groups you belong to; `user_emails` are GeneWeaver users. With `link`,
+    any signed-in user who opens the run's share link may read it too: `link_token` is given
+    once, when a link is made (`replace_link` makes a new one and stops the old one working),
+    and goes after `#` in the UI's `/shared` address. No groups, users or link makes the run
+    private again. Recipients may open, download and rerun it as their own; only you may
+    delete or reshare it.
+
+    `unreadable` lists recipients who cannot read all of the run's gene sets: they will be
+    refused it, or see it with those gene sets left out. Its owner only (403); 409 if the run
+    has not completed, its result is too large to share, or its gene sets are unknown; 404 for
+    an unknown group or email.
+    """
+    return Response(
+        object=_map_run_errors(
+            lambda: run_service.share_run(
+                open_cursor,
+                user,
+                run_id,
+                body.group_ids,
+                body.user_emails,
+                link=body.link,
+                replace_link=body.replace_link,
+            )
+        )
+    )
+
+
+@router.post("/shared-links/redeem")
+def redeem_share_link(
+    body: ShareLink,
+    user: UserInternal = Security(deps.optional_full_user_released),
+    open_cursor: deps.CursorFactory = Depends(deps.cursor_factory),
+) -> Response:
+    """Open a share link: you may read its run while the link lasts; returns its `run_id`.
+
+    A link works only for a signed-in user (401 otherwise), and stops working for everyone
+    who opened it when its owner turns it off or replaces it (404 then). The token is sent in
+    the body, never in a URL, so it is not written to access logs.
+    """
+    return Response(
+        object=_map_run_errors(lambda: run_service.redeem_link(open_cursor, user, body.token))
+    )
 
 
 @router.get("/{tool}")

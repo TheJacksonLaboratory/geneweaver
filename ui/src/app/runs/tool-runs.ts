@@ -44,6 +44,8 @@ export interface ToolRunSummary {
   problem: string | null;
   created: string | null;
   can_rerun: boolean;
+  /** Whether the run is shared with anyone (G3-845). */
+  shared?: boolean;
 }
 
 /** `GET /tools/runs`. */
@@ -60,6 +62,10 @@ export interface ToolRunList {
 /** `GET /tools/runs/{run_id}`. `result` is the tool's own output once completed. */
 export interface ToolRunDetail extends Omit<ToolRunSummary, 'name'> {
   workflow_id?: string | null;
+  /** False for another user's run shared with the caller (G3-845). */
+  is_owner?: boolean;
+  /** Who shared it, for a run that is not the caller's. */
+  shared_by?: string | null;
   /** Gene sets in an ABBA or Similar gene sets result the caller can no longer read. */
   withheld_genesets?: number;
   result?: Record<string, unknown> | null;
@@ -174,4 +180,54 @@ export function geneCountsFromIntersections(
     }
   }
   return counts;
+}
+
+/** One analysis in `GET /tools/runs/shared`: another user's, shared with the caller (G3-845). */
+export interface SharedRunSummary {
+  run_id: number;
+  tool: string;
+  name?: string | null;
+  geneset_ids: number[];
+  created: string | null;
+  shared_at: string;
+  can_rerun: boolean;
+  owner_name: string;
+  /** Shared with the caller by name. */
+  shared_with_you: boolean;
+  /** The caller's groups it is shared through. */
+  via_groups: string[];
+}
+
+/** `GET /tools/runs/shared`. */
+export interface SharedRunList {
+  runs: SharedRunSummary[];
+  total: number;
+}
+
+/** `GET /tools/runs/{id}/sharing`: whom one of the caller's runs is shared with. */
+export interface RunSharing {
+  run_id: number;
+  groups: { id: number; name: string }[];
+  users: { id: number; email: string; name: string }[];
+  /** Whether it has a share link; the link itself is shown only when it is made. */
+  link: boolean;
+  shared_at: string | null;
+}
+
+/** `PUT /tools/runs/{id}/sharing`. */
+export interface RunShareResult extends RunSharing {
+  /** A new link's token: the only time it is given. */
+  link_token?: string | null;
+  recipients?: number;
+  /** Recipients who cannot read all of the run's gene sets. */
+  unreadable?: { id: number; name: string; geneset_ids: number[] }[];
+  unchecked?: number;
+}
+
+/**
+ * The address a share link opens. The token goes after `#`, which the browser keeps to itself:
+ * it is not sent to any server, so it is not written to access logs on the way.
+ */
+export function shareLinkUrl(token: string, base: string = document.baseURI): string {
+  return `${new URL('shared', base).href}#${token}`;
 }

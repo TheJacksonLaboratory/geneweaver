@@ -12,6 +12,7 @@ import { FIXTURES } from './visualizations/fixtures';
 // What `GET /tools/{tool}` serves for dev's `tool_param` rows; the API's test suite fails if
 // this file is not what its catalog builds (`test_the_analyze_pages_fixture_is_what_the_api_describes`).
 import * as TOOL_FORMS from './tool-forms.fixture.json';
+import { MessageService } from 'primeng/api';
 
 /** A signed-in session; analyses require one. Tests of the signed-out page set it to false. */
 const sessionStub = {
@@ -100,6 +101,8 @@ describe('AnalyzeComponent', () => {
       providers: [
         { provide: ApiBaseServiceFactory, useValue: mockApiBaseServiceFactory },
         sessionProvider,
+        // The Share dialog's toasts (G3-845).
+        MessageService,
         provideRouter([]),
       ],
     }).compileComponents();
@@ -217,6 +220,8 @@ describe('AnalyzeComponent tool list', () => {
           useValue: { create: () => apiStub } as unknown as ApiBaseServiceFactory,
         },
         sessionProvider,
+        // The Share dialog's toasts (G3-845).
+        MessageService,
         provideRouter([]),
       ],
     }).compileComponents();
@@ -393,6 +398,8 @@ describe('AnalyzeComponent tool options', () => {
           useValue: { create: () => apiStub } as unknown as ApiBaseServiceFactory,
         },
         sessionProvider,
+        // The Share dialog's toasts (G3-845).
+        MessageService,
         provideRouter([]),
       ],
     }).compileComponents();
@@ -803,6 +810,8 @@ describe('AnalyzeComponent pending runs', () => {
           useValue: { create: () => apiStub } as unknown as ApiBaseServiceFactory,
         },
         sessionProvider,
+        // The Share dialog's toasts (G3-845).
+        MessageService,
         provideRouter([]),
       ],
     }).compileComponents();
@@ -993,6 +1002,8 @@ describe('AnalyzeComponent signed out', () => {
           useValue: { create: () => apiStub } as unknown as ApiBaseServiceFactory,
         },
         sessionProvider,
+        // The Share dialog's toasts (G3-845).
+        MessageService,
         provideRouter([]),
       ],
     }).compileComponents();
@@ -1060,6 +1071,8 @@ describe('AnalyzeComponent ABBA gene search', () => {
           useValue: { create: () => apiStub } as unknown as ApiBaseServiceFactory,
         },
         sessionProvider,
+        // The Share dialog's toasts (G3-845).
+        MessageService,
         provideRouter([]),
       ],
     }).compileComponents();
@@ -1284,6 +1297,8 @@ describe('AnalyzeComponent stored runs (G3-840)', () => {
           useValue: { create: () => apiStub } as unknown as ApiBaseServiceFactory,
         },
         sessionProvider,
+        // The Share dialog's toasts (G3-845).
+        MessageService,
         provideRouter([]),
         {
           provide: ActivatedRoute,
@@ -1428,6 +1443,57 @@ describe('AnalyzeComponent stored runs (G3-840)', () => {
     expect(component.running).toBe(false);
   });
 
+  it('says who shared an opened run that is not the user\'s, and offers no Share', async () => {
+    gets['/tools/runs/11'] = () =>
+      of({
+        object: {
+          run_id: 11,
+          tool: 'upset',
+          geneset_ids: [1, 2],
+          status: 'completed',
+          can_rerun: true,
+          is_owner: false,
+          shared_by: 'Ada Lovelace',
+          result: { intersections: [{ genesets: ['2'], size: 5 }] },
+        },
+      });
+
+    await create('11');
+    refresh(fixture);
+
+    expect(component.runIsOwn).toBe(false);
+    expect(component.sharedBy).toBe('Ada Lovelace');
+    expect(host().textContent).toContain('Shared with you by Ada Lovelace');
+    expect(host().textContent).toContain('Rerun as mine');
+    expect(host().querySelector('[aria-label="Share this analysis"]')).toBeNull();
+    expect(host().querySelector('app-share-run')).toBeNull();
+  });
+
+  it('offers Share on an opened run of the user\'s own', async () => {
+    gets['/tools/runs/12'] = () =>
+      of({
+        object: {
+          run_id: 12,
+          tool: 'upset',
+          geneset_ids: [1, 2],
+          status: 'completed',
+          can_rerun: true,
+          is_owner: true,
+          shared_by: null,
+          result: { intersections: [{ genesets: ['2'], size: 5 }] },
+        },
+      });
+
+    await create('12');
+    refresh(fixture);
+
+    expect(component.runIsOwn).toBe(true);
+    expect(component.sharedBy).toBeUndefined();
+    expect(host().textContent).not.toContain('Shared with you by');
+    expect(host().querySelector('[aria-label="Share this analysis"]')).not.toBeNull();
+    expect(host().querySelector('app-share-run')).not.toBeNull();
+  });
+
   it('says how many gene sets an opened result leaves out', async () => {
     gets['/tools/runs/8'] = () =>
       of({
@@ -1503,6 +1569,7 @@ describe('AnalyzeComponent gene sets from the basket or a project (G3-790, G3-79
     await TestBed.configureTestingModule({
       imports: [AnalyzeComponent],
       providers: [
+        MessageService,
         {
           provide: ApiBaseServiceFactory,
           useValue: { create: () => apiStub } as unknown as ApiBaseServiceFactory,

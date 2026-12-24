@@ -4,6 +4,7 @@ import {
   geneCountsFromIntersections,
   runDownloads,
   toolLabel,
+  shareLinkUrl,
 } from './tool-runs';
 import { environment } from '../../environments/environment';
 
@@ -93,5 +94,14 @@ describe('toolLabel', () => {
     expect(toolLabel('phenome_map')).toBe('HiSim Graph');
     expect(toolLabel('new_tool')).toBe('new_tool');
     expect(toolLabel(null)).toBe('Unknown tool');
+  });
+});
+
+describe('shareLinkUrl', () => {
+  it('puts the token after # under the path the app is served from', () => {
+    expect(shareLinkUrl('abc_DEF-123', 'https://geneweaver.org/next/analyses')).toBe(
+      'https://geneweaver.org/next/shared#abc_DEF-123',
+    );
+    expect(shareLinkUrl('tok', 'http://localhost:4200/')).toBe('http://localhost:4200/shared#tok');
   });
 });

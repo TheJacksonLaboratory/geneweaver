@@ -14,10 +14,19 @@ from geneweaver.tools.abba.identity import sign
 
 from geneweaver.api.core.exceptions import UnauthorizedException
 from geneweaver.api.services import abba as abba_service
+from geneweaver.api.services import run_sharing
 from geneweaver.api.services import tool_runs as service
 from geneweaver.api.services.asynctask import AsyncTaskError, RunState
 from geneweaver.api.services.run_record import RunRecord
 from geneweaver.api.services.tools import SignInRequired, ToolRequestError, ToolRunPending
+from tests.services.fake_cursor import FakeCursor
+
+
+@pytest.fixture(autouse=True)
+def _sharing_tables_exist(monkeypatch):
+    """The sharing migration is applied, unless a test says otherwise."""
+    monkeypatch.setattr(run_sharing, "_ready", True)
+
 
 NOW = datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc)
 OURS = "ats:GeneWeaverTools:"
@@ -62,6 +71,8 @@ class _FakeAsyncTask:
         self.calls: list[tuple] = []
         self.cancel_error: AsyncTaskError | None = None
         self.delete_error: AsyncTaskError | None = None
+        #: Runs of another user's: AsyncTask refuses them (403), as its owner check does.
+        self.foreign: set[int] = set()
 
     def add(
         self,
@@ -91,6 +102,8 @@ class _FakeAsyncTask:
             self.results[run_id] = {"id": 900 + run_id, "values": result or {"ok": run_id}}
 
     def _state(self, run_id: int) -> RunState:
+        if run_id in self.foreign:
+            raise AsyncTaskError("Unauthorized.", status_code=403)
         if run_id not in self.runs:
             raise AsyncTaskError("Run not found.", status_code=404)
         run = self.runs[run_id]
@@ -155,7 +168,7 @@ def fake():
 
 @contextmanager
 def _cursors():
-    yield Mock()
+    yield FakeCursor()
 
 
 def _open_cursor():
@@ -194,7 +207,7 @@ def test_only_geneweaver_tool_runs_are_listed_newest_first(fake) -> None:
     fake.add(2, started=_at(hours=1), description=_record("mset", (3, 4)))
     fake.add(3, started=_at(hours=2), workflow="ats:StrainRecommendation:")
 
-    listed = service.list_runs(Mock(), now=NOW)
+    listed = service.list_runs(_open_cursor, Mock(), now=NOW)
 
     assert [run["run_id"] for run in listed["runs"]] == [2, 1]
     assert listed["total"] == 2
@@ -208,6 +221,7 @@ def test_only_geneweaver_tool_runs_are_listed_newest_first(fake) -> None:
         "problem": None,
         "created": _at(hours=1),
         "can_rerun": True,
+        "shared": False,
     }
 
 
@@ -216,7 +230,7 @@ def test_the_list_is_paged(fake) -> None:
     for run_id in range(1, 6):
         fake.add(run_id, started=_at(hours=10 - run_id))
 
-    listed = service.list_runs(Mock(), limit=2, offset=1, now=NOW)
+    listed = service.list_runs(_open_cursor, Mock(), limit=2, offset=1, now=NOW)
 
     assert [run["run_id"] for run in listed["runs"]] == [4, 3]
     assert listed["total"] == 5
@@ -226,7 +240,7 @@ def test_a_run_without_a_record_is_listed_but_cannot_be_rerun(fake) -> None:
     """Runs from before G3-801, or free-text descriptions, still show."""
     fake.add(1, description="notes")
 
-    run = service.list_runs(Mock(), now=NOW)["runs"][0]
+    run = service.list_runs(_open_cursor, Mock(), now=NOW)["runs"][0]
 
     assert (run["tool"], run["geneset_ids"], run["can_rerun"]) == (None, None, False)
 
@@ -236,7 +250,7 @@ def test_runs_past_retention_are_deleted_as_the_caller_when_listing(fake) -> Non
     fake.add(1, started=_at(days=91))
     fake.add(2, started=_at(days=89))
 
-    listed = service.list_runs(Mock(), now=NOW)
+    listed = service.list_runs(_open_cursor, Mock(), now=NOW)
 
     assert [run["run_id"] for run in listed["runs"]] == [2]
     assert (listed["expired"], listed["expiring"], listed["retention_days"]) == (1, 0, 90)
@@ -249,7 +263,7 @@ def test_a_run_that_cannot_be_expired_does_not_cost_the_list(fake) -> None:
     fake.add(1, started=_at(days=200))
     fake.delete_error = AsyncTaskError("down", status_code=503)
 
-    listed = service.list_runs(Mock(), now=NOW)
+    listed = service.list_runs(_open_cursor, Mock(), now=NOW)
 
     assert [run["run_id"] for run in listed["runs"]] == [1]
     assert listed["expired"] == 0
@@ -263,7 +277,7 @@ def test_a_run_running_past_the_limit_is_stalled_with_an_explanation(fake) -> No
     fake.add(1, status="running", started=_at(minutes=46))
     fake.add(2, status="running", started=_at(minutes=10))
 
-    runs = {run["run_id"]: run for run in service.list_runs(Mock(), now=NOW)["runs"]}
+    runs = {run["run_id"]: run for run in service.list_runs(_open_cursor, Mock(), now=NOW)["runs"]}
 
     assert runs[1]["stalled"] is True
     assert runs[1]["status"] == "running"
@@ -275,7 +289,7 @@ def test_a_failed_run_says_what_is_known_of_it(fake) -> None:
     """AsyncTask records no reason; the API says so rather than inventing one."""
     fake.add(1, status="failed")
 
-    run = service.list_runs(Mock(), now=NOW)["runs"][0]
+    run = service.list_runs(_open_cursor, Mock(), now=NOW)["runs"][0]
 
     assert run["status"] == "failed"
     assert "only that it failed" in run["problem"]
@@ -295,7 +309,7 @@ def test_a_running_run_is_cancelled_then_its_result_and_it_deleted(fake) -> None
     fake.add(1, status="running")
     fake.results[1] = {"id": 901, "values": {}}
 
-    service.delete_run(Mock(), 1)
+    service.delete_run(_open_cursor, Mock(), 1)
 
     mutations = [c for c in fake.calls if c[0] in ("cancel", "delete_result", "delete_run")]
     assert mutations == [("cancel", 1), ("delete_result", 901), ("delete_run", 1)]
@@ -307,7 +321,7 @@ def test_a_run_that_stopped_before_the_cancel_is_still_deleted(fake) -> None:
     fake.add(1, status="running")
     fake.cancel_error = AsyncTaskError("not running", status_code=400)
 
-    service.delete_run(Mock(), 1)
+    service.delete_run(_open_cursor, Mock(), 1)
 
     assert 1 not in fake.runs
 
@@ -317,7 +331,7 @@ def test_another_plugins_run_is_not_ours_to_delete(fake) -> None:
     fake.add(1, workflow="ats:StrainRecommendation:")
 
     with pytest.raises(service.RunNotFound):
-        service.delete_run(Mock(), 1)
+        service.delete_run(_open_cursor, Mock(), 1)
     assert 1 in fake.runs
 
 
@@ -327,13 +341,13 @@ def test_runs_older_than_n_days_are_deleted_and_counted(fake) -> None:
     fake.add(2, started=_at(days=10), status="running")
     fake.add(3, started=_at(days=2))
 
-    assert service.delete_runs_older_than(Mock(), 7, now=NOW) == 2
+    assert service.delete_runs_older_than(_open_cursor, Mock(), 7, now=NOW) == 2
     assert list(fake.runs) == [3]
 
     fake.add(4, started=_at(days=10))
     fake.delete_error = AsyncTaskError("down", status_code=503)
     with pytest.raises(AsyncTaskError):
-        service.delete_runs_older_than(Mock(), 7, now=NOW)
+        service.delete_runs_older_than(_open_cursor, Mock(), 7, now=NOW)
 
 
 # --- read, with access checked again (G3-736) ------------------------------------------------
@@ -634,7 +648,7 @@ def test_retention_of_zero_days_expires_nothing(fake) -> None:
     """Off, not "delete everything" on every listing."""
     fake.add(1, started=_at(days=400))
     with patch.object(service.settings, "TOOL_RUN_RETENTION_DAYS", 0):
-        listed = service.list_runs(Mock(), now=NOW)
+        listed = service.list_runs(_open_cursor, Mock(), now=NOW)
 
     assert [run["run_id"] for run in listed["runs"]] == [1]
     assert listed["expired"] == 0
@@ -650,7 +664,7 @@ def test_a_large_backlog_is_expired_a_batch_at_a_time_oldest_first(fake, monkeyp
         fake.add(run_id, started=_at(days=91 + run_id))  # run 200 is the oldest
     fake.add(500, started=_at(days=1))
 
-    listed = service.list_runs(Mock(), limit=1, now=NOW)
+    listed = service.list_runs(_open_cursor, Mock(), limit=1, now=NOW)
 
     mutations = [c for c in fake.calls if c[0] in ("result_id", "delete_result", "delete_run")]
     assert len(mutations) == 30  # ten runs, three calls each
@@ -658,7 +672,7 @@ def test_a_large_backlog_is_expired_a_batch_at_a_time_oldest_first(fake, monkeyp
     assert [run["run_id"] for run in listed["runs"]] == [500]
     assert (listed["expired"], listed["expiring"], listed["total"]) == (10, 190, 191)
 
-    again = service.list_runs(Mock(), limit=1, now=NOW)
+    again = service.list_runs(_open_cursor, Mock(), limit=1, now=NOW)
 
     assert (again["expired"], again["expiring"]) == (10, 180)
 
@@ -672,6 +686,278 @@ def test_expiry_stops_starting_deletions_once_its_time_is_spent(fake, monkeypatc
     clock = iter([0.0, 1.0, 2.0, 6.0, 7.0, 8.0])  # the budget runs out before the third
 
     with patch.object(service.time, "monotonic", side_effect=lambda: next(clock)):
-        listed = service.list_runs(Mock(), now=NOW)
+        listed = service.list_runs(_open_cursor, Mock(), now=NOW)
 
     assert (listed["expired"], listed["expiring"]) == (2, 3)
+
+
+# --- sharing (G3-845) ---------------------------------------------------------------------
+
+OWNER_ID, READER_ID = 7, 8
+
+
+def _copy(**fields) -> dict:
+    """A shared run's copy, as `run_sharing.admitted_copy` returns it."""
+    copy = {
+        "run_id": 1,
+        "usr_id": OWNER_ID,
+        "tool": "upset",
+        "name": "run 1",
+        "geneset_ids": [5, 6],
+        "request": {"geneset_ids": [5, 6], "parameters": {}},
+        "result": {"intersections": []},
+        "run_created": NOW,
+        "shared_at": NOW,
+        "owner_name": "Owner Person",
+    }
+    copy.update(fields)
+    return copy
+
+
+def test_a_completed_run_is_copied_when_it_is_shared(fake) -> None:
+    """The result and request are read as the owner, and stored with whom it is shared."""
+    fake.add(1, description=_record("upset", (5, 6)), result={"intersections": [1]})
+    with (
+        patch.object(service, "_gate_geneset_access") as gate,
+        patch.object(service.run_sharing, "save", return_value="tok") as save,
+        patch.object(service.run_sharing, "sharing", return_value={"run_id": 1}),
+        patch.object(
+            service.run_sharing,
+            "unreadable_recipients",
+            return_value={"recipients": 2, "unreadable": [], "unchecked": 0},
+        ),
+    ):
+        shared = service.share_run(
+            _open_cursor, Mock(id=OWNER_ID), 1, [3, 3], ["a@b.org"], link=True
+        )
+
+    assert gate.call_args.args[2] == [5, 6]
+    _, uid, copy, groups, emails, link, replace = save.call_args.args
+    assert (uid, groups, emails, link, replace) == (OWNER_ID, [3], ["a@b.org"], True, False)
+    assert copy["tool"] == "upset"
+    assert copy["geneset_ids"] == [5, 6]
+    assert copy["request"] == {"geneset_ids": [5, 6], "parameters": {}}
+    assert copy["result"] == {"intersections": [1]}
+    assert copy["workflow_id"] == f"{OURS}1"
+    assert shared["link_token"] == "tok"
+    assert shared["recipients"] == 2
+
+
+def test_only_a_completed_run_can_be_shared(fake) -> None:
+    """A running or failed run has no result to share."""
+    fake.add(1, status="running", description=_record())
+
+    with pytest.raises(service.RunNotShareable):
+        service.share_run(_open_cursor, Mock(id=OWNER_ID), 1, [3], [])
+    assert ("get_result", 1) not in fake.calls
+
+
+def test_sharing_with_no_one_makes_a_run_private_again(fake) -> None:
+    """No groups, users or link: the copy is deleted; AsyncTask's result is not read."""
+    fake.add(1, description=_record())
+    with patch.object(service.run_sharing, "forget") as forget:
+        shared = service.share_run(_open_cursor, Mock(id=OWNER_ID), 1, [], [], link=False)
+
+    assert forget.call_args.args[1:] == (OWNER_ID, [1])
+    assert ("get_result", 1) not in fake.calls
+    assert (shared["groups"], shared["users"], shared["link"]) == ([], [], False)
+
+
+def test_only_its_owner_can_share_a_run(fake) -> None:
+    """AsyncTask's owner check refuses anyone else, before anything is copied."""
+    fake.add(1, description=_record())
+    fake.foreign.add(1)
+
+    with pytest.raises(AsyncTaskError) as refused:
+        service.share_run(_open_cursor, Mock(id=READER_ID), 1, [3], [])
+    assert refused.value.status_code == 403
+
+
+def test_a_result_too_large_to_keep_is_not_shared(fake) -> None:
+    """Sharing keeps a copy in the database; a huge one is refused, not stored."""
+    fake.add(1, description=_record(), result={"genes": ["x" * 100]})
+    with (
+        patch.object(service.settings, "TOOL_RUN_SHARE_MAX_BYTES", 50),
+        patch.object(service.run_sharing, "save") as save,
+        pytest.raises(service.RunNotShareable),
+    ):
+        service.share_run(_open_cursor, Mock(id=OWNER_ID), 1, [3], [])
+    save.assert_not_called()
+
+
+def test_a_run_whose_gene_sets_are_unknown_is_not_shared(fake) -> None:
+    """Without its gene sets, recipients' access could not be checked: fail closed."""
+    fake.add(1, values={"tool": "mset", "input": {}})
+
+    with pytest.raises(service.RunNotReadable):
+        service.share_run(_open_cursor, Mock(id=OWNER_ID), 1, [3], [])
+
+
+def test_a_run_shared_with_the_caller_is_read_from_its_copy(fake) -> None:
+    """AsyncTask refuses a reader; the copy is checked against the *reader's* access."""
+    fake.foreign.add(1)
+    copy = _copy(tool="similar_genesets", result={"genesets": [{"gs_id": 10}, {"gs_id": 11}]})
+    with (
+        patch.object(service.run_sharing, "admitted_copy", return_value=copy) as admitted,
+        patch.object(service, "_gate_geneset_access") as gate,
+        patch.object(service.db_geneset, "readable_ids", return_value={10}) as readable,
+    ):
+        run = service.read_run(_open_cursor, Mock(id=READER_ID), 1, now=NOW)
+
+    assert admitted.call_args.args[1:] == (READER_ID, 1)
+    assert gate.call_args.args[1].id == READER_ID
+    assert gate.call_args.args[2] == [5, 6]
+    assert readable.call_args.args[1] == READER_ID
+    assert run["result"] == {"genesets": [{"gs_id": 10}]}
+    assert run["withheld_genesets"] == 1
+    assert (run["is_owner"], run["shared_by"], run["status"]) == (
+        False,
+        "Owner Person",
+        "completed",
+    )
+    assert run["can_rerun"] is True
+
+
+def test_a_run_not_shared_with_the_caller_stays_refused(fake) -> None:
+    """No copy for them: AsyncTask's own 403 is what they get."""
+    fake.foreign.add(1)
+    with (
+        patch.object(service.run_sharing, "admitted_copy", return_value=None),
+        pytest.raises(AsyncTaskError) as refused,
+    ):
+        service.read_run(_open_cursor, Mock(id=READER_ID), 1, now=NOW)
+    assert refused.value.status_code == 403
+
+
+def test_an_asynctask_outage_is_not_answered_from_a_copy(fake) -> None:
+    """Only a refusal (403/404) looks for a copy; an outage stays an outage."""
+    with (
+        patch.object(fake, "get_status", side_effect=AsyncTaskError("down", status_code=503)),
+        patch.object(service.run_sharing, "admitted_copy") as admitted,
+        pytest.raises(AsyncTaskError),
+    ):
+        service.read_run(_open_cursor, Mock(id=READER_ID), 1, now=NOW)
+    admitted.assert_not_called()
+
+
+def test_the_owner_reads_their_own_run_live_and_is_told_so(fake) -> None:
+    """The owner's read never touches the copies."""
+    fake.add(1, description=_record("upset", (5, 6)))
+    with (
+        patch.object(service, "_gate_geneset_access"),
+        patch.object(service.run_sharing, "admitted_copy") as admitted,
+    ):
+        run = service.read_run(_open_cursor, Mock(id=OWNER_ID), 1, now=NOW)
+
+    admitted.assert_not_called()
+    assert (run["is_owner"], run["shared_by"]) == (True, None)
+
+
+def test_a_shared_run_is_rerun_as_the_readers_own(fake) -> None:
+    """From the copy's request, through the reader's own gate and AsyncTask."""
+    fake.foreign.add(1)
+    reader = Mock(id=READER_ID)
+    with (
+        patch.object(service.run_sharing, "admitted_copy", return_value=_copy()),
+        patch.object(service, "precheck_run"),
+        patch.object(service, "prepare_tool_run", return_value="prepared") as prepare,
+        patch.object(service, "execute_tool_run", return_value={"run_id": 12}),
+    ):
+        output = service.rerun(_open_cursor, reader, 1)
+
+    assert prepare.call_args.kwargs["user"] is reader
+    assert prepare.call_args.kwargs["geneset_ids"] == [5, 6]
+    assert output == {"run_id": 12, "rerun_of": 1}
+
+
+def test_a_shared_run_without_a_request_cannot_be_rerun(fake) -> None:
+    """A copy of a run that recorded no request has nothing to submit."""
+    fake.foreign.add(1)
+    with (
+        patch.object(service.run_sharing, "admitted_copy", return_value=_copy(request=None)),
+        pytest.raises(service.RunNotRerunnable),
+    ):
+        service.rerun(_open_cursor, Mock(id=READER_ID), 1)
+
+
+def test_a_reader_cannot_delete_a_shared_run(fake) -> None:
+    """Deleting asks AsyncTask as the caller, which refuses a run that is not theirs."""
+    fake.foreign.add(1)
+    with (
+        patch.object(service.run_sharing, "forget") as forget,
+        pytest.raises(AsyncTaskError),
+    ):
+        service.delete_run(_open_cursor, Mock(id=READER_ID), 1)
+    forget.assert_not_called()
+
+
+def test_deleting_a_run_unshares_it_first(fake) -> None:
+    """If AsyncTask then fails, the run is left unshared rather than shared but deleted."""
+    fake.add(1, description=_record())
+    order = []
+    with patch.object(
+        service.run_sharing, "forget", side_effect=lambda *a: order.append(("forget", a[2]))
+    ):
+        fake_delete = fake.delete_run
+        with patch.object(
+            fake, "delete_run", side_effect=lambda r: (order.append(("delete", r)), fake_delete(r))
+        ):
+            service.delete_run(_open_cursor, Mock(id=OWNER_ID), 1)
+
+    assert order == [("forget", [1]), ("delete", 1)]
+
+
+def test_expired_runs_are_unshared_first_and_shared_runs_are_marked(fake) -> None:
+    """Expiry removes each run's copy before AsyncTask deletes the run, as delete_run does."""
+    fake.add(1, started=_at(days=200))
+    fake.add(4, started=_at(days=150))
+    fake.add(2, started=_at(hours=1))
+    fake.add(3, started=_at(hours=2))
+    order = []
+    fake_delete = fake.delete_run
+    with (
+        patch.object(
+            service.run_sharing, "forget", side_effect=lambda *a: order.append(("forget", a[2]))
+        ),
+        patch.object(service.run_sharing, "shared_run_ids", return_value={3}),
+        patch.object(
+            fake, "delete_run", side_effect=lambda r: (order.append(("delete", r)), fake_delete(r))
+        ),
+    ):
+        listed = service.list_runs(_open_cursor, Mock(id=OWNER_ID), now=NOW)
+
+    assert order == [("forget", [1]), ("delete", 1), ("forget", [4]), ("delete", 4)]
+    assert {run["run_id"]: run["shared"] for run in listed["runs"]} == {2: False, 3: True}
+
+
+def test_a_run_whose_copy_cannot_be_removed_is_not_expired(fake) -> None:
+    """It stays listed, for a later listing to try again.
+
+    Deleting it would leave a copy nothing retries removing: its recipients could still read
+    it, and its owner could no longer unshare it.
+    """
+    import psycopg
+
+    fake.add(1, started=_at(days=200))
+    fake.add(2, started=_at(days=150))
+
+    def forget(_cursor, _uid, run_ids):
+        if run_ids == [1]:
+            raise psycopg.OperationalError("connection lost")
+
+    with patch.object(service.run_sharing, "forget", side_effect=forget):
+        listed = service.list_runs(_open_cursor, Mock(id=OWNER_ID), now=NOW)
+
+    assert 1 in fake.runs
+    assert ("delete_run", 1) not in fake.calls
+    assert 2 not in fake.runs
+    assert [run["run_id"] for run in listed["runs"]] == [1]
+    assert (listed["expired"], listed["expiring"]) == (1, 1)
+
+
+def test_a_share_link_needs_a_signed_in_user() -> None:
+    """Links work only for signed-in users."""
+    with pytest.raises(SignInRequired):
+        service.redeem_link(_open_cursor, Mock(id=None), "t" * 43)
+    with pytest.raises(SignInRequired):
+        service.list_shared(_open_cursor, None)

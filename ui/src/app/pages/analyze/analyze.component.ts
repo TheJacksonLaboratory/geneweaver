@@ -65,6 +65,7 @@ import {
 } from './abba-options';
 import { renderAfter } from '../../utils/render-after';
 import { RunActionsComponent } from '../../runs/run-actions.component';
+import { ShareRunComponent } from '../../runs/share-run.component';
 import {
   describeRunError,
   geneCountsFromIntersections,
@@ -257,6 +258,7 @@ const TOOL_DESCRIPTIONS: Record<string, string> = {
     ToolResultComponent,
     UpsetPlotComponent,
     RunActionsComponent,
+    ShareRunComponent,
   ],
   templateUrl: './analyze.component.html',
 })
@@ -544,6 +546,11 @@ export class AnalyzeComponent implements OnInit, OnDestroy {
   rerunning = false;
   /** Gene sets left out of an opened run's result because they are no longer readable. */
   withheldNotice?: string;
+  /** Who shared the run on show, when it is another user's (G3-845). */
+  sharedBy?: string;
+  /** Whether the run on show is the user's own, so theirs to share. */
+  runIsOwn = true;
+  sharingOpen = false;
 
   constructor() {
     this.gwApi = this.apiBaseServiceFactory.create(environment.urls.geneWeaverApi);
@@ -946,6 +953,8 @@ export class AnalyzeComponent implements OnInit, OnDestroy {
     this.errorMessage = undefined;
     this.withheldNotice = undefined;
     this.runId = undefined;
+    this.sharedBy = undefined;
+    this.runIsOwn = true;
   }
 
   /** Submit the result on show again, as a new run (`POST /tools/runs/{id}/rerun`). */
@@ -1004,6 +1013,10 @@ export class AnalyzeComponent implements OnInit, OnDestroy {
             return;
           }
           this.show(tool, { ...body, result: run.result });
+          if (run.is_owner === false) {
+            this.runIsOwn = false;
+            this.sharedBy = run.shared_by ?? 'another user';
+          }
           if (run.withheld_genesets) {
             this.withheldNotice =
               `${run.withheld_genesets} gene set(s) in this result are left out: ` +
